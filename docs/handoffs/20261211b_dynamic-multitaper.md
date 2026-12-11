@@ -86,7 +86,8 @@ note:
   the averaged DPSS level in the neighbor one resolution step higher
   is `6.49e-3`. That square is the bias term alone.
 
-The next design note is robust replicate reduction.
+The next design note is
+`docs/handoffs/20261211c_robust-replicates.md`.
 
 ## Context
 
