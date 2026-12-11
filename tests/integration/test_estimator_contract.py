@@ -67,7 +67,7 @@ _GXY_SHA = {
     1: "c1d3e2c98107167c",
     2: "b44fce947e17cea6",
 }
-_NU_SHA = "19adb46c868c1ece"
+_NU_SHA = "f87d6588396c8ea3"
 _F_SHA = "799d4cf428478b8b"
 _L_SHA = "05cf60e2ebeb73aa"
 _R_SHA = "41d85d78cc401e26"
