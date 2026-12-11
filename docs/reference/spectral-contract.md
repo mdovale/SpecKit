@@ -176,6 +176,16 @@ of that variance on those rows. None is selected. `residual_spectrum`
 is still the uncorrected complement. The comparison is in
 `docs/handoffs/20261211j_residual-variance.md`.
 
+On those same records the coverage of `2 / fs` by a 0.95 chi-square
+interval is `32/60`, `56/60`, and `57/60` at row 2 for degrees of
+freedom `nu`, `2(K - q)`, and `nu - 2q`. At row 12 the coverages are
+`55/60`, `55/60`, and `56/60`. At row 40 they are `57/60`, `56/60`,
+and `57/60`. Three nominal binomial standard errors of a 0.95 rate on
+60 trials do not separate one interval from the other two on every
+row. None is selected. `residual_spectrum` is still the uncorrected
+complement. The comparison is in
+`docs/handoffs/20261211k_residual-interval.md`.
+
 `Gxx` and `Gxy` are still the public one- and two-channel spectra.
 `whitening_matrix(spectral_matrix, K)` is the Hermitian positive-definite
 inverse square root of `G`, from `numpy.linalg.eigh`. On a row with
@@ -330,6 +340,9 @@ spectra, DC, and Nyquist are outside that claim.
 - `tests/integration/test_residual_variance.py` recomputes the 60-seed
   residual variances. None of `2 / nu`, `(K - q) / K**2`, and
   `(nu / 2 - q) / (nu / 2)**2` is separated on rows 2, 12, and 40.
+- `tests/integration/test_residual_interval.py` recomputes the 60-seed
+  residual coverages. None of the `nu`, `2(K - q)`, and `nu - 2q`
+  chi-square intervals is separated on rows 2, 12, and 40.
 - `tests/unit/test_shrinkage.py` checks the scaled identity and the
   rank-1 closed form. `tests/integration/test_shrinkage.py` checks that
   three copies of one series become acceptable to `whitening_matrix`.
