@@ -49,6 +49,7 @@ from .analysis import (
     compute_spectrum,
     lpsd,
 )
+from .debias import DebiasFit, fit_band
 from .plan import SpectralPlan
 from .plotting import default_rc
 from .response import BinResponse

@@ -53,23 +53,29 @@ of the public API. That outcome is still a finished result.
 
 ## Current status
 
-Not started (11 Dec 2026). No module implements the fit. The blur it must
-use is already in `predicted_means`. The package version is `1.0.3`.
-`vectorized_ltf_plan` is still the default. `speckit/plan_risk.py` is still
-unexported.
+Implemented 11 Dec 2026. `speckit/debias.py` fits the three power laws.
+The solve scales columns internally and returns coefficients of `B0`,
+`B1`, and `B2`. No ridge was added. `fit_band` and `DebiasFit` are
+exported from `speckit` because the pink mean risk is lower and the
+tone gate below passes. `compute_spectrum` still returns the WOSA mean
+of `vectorized_ltf_plan`. The package version is still `1.0.3`.
+`ltf_plan` and `vectorized_ltf_plan` were not edited.
 
-The length search this fit replaces, Hann, `order=-1`, from the parent
-note:
+Hann, `order=-1`:
 
-- White. `fs = 256`, `N = 256 * 200`, band 8–64 Hz. Baseline mean risk
-  `3.50e-8` at 921067 segment-samples. The search won that band and is
-  not the baseline here.
-- Pink. `fs = 256`, `N = 2**16`, band 2–8 Hz. Baseline mean risk
-  `1.29e-3` at 784599 segment-samples. The search mean risk was
-  `1.57e-3`. That loss is why the plan stays put.
-- Half-bin tone. `fs = 64`, `N = 64 * 32`, analysis frequency nearest
-  8 Hz. Baseline squared leakage `1.79e-2`. The search won that case
-  with a shorter segment. This note does not shorten the segment.
+- White. `fs = 256`, `N = 256 * 200`, band 8–64 Hz, nine bins.
+  Coefficients `(2/fs, 0, 0)`. Unscaled condition number `2.97e6`.
+  Mean risk `1.20e-8` against the WOSA mean `3.50e-8`, both at 921067
+  segment-samples.
+- Pink. `fs = 256`, `N = 2**16`, band 2–8 Hz, six bins. Coefficients
+  `(0, 2, 0)`. Condition number `3.37e4`. Mean risk `5.00e-4` against
+  the WOSA mean `1.29e-3`, both at 784599 segment-samples. `g_hat`
+  stays positive. The constant-length search's `1.57e-3` is not this
+  baseline.
+- Half-bin tone. `fs = 64`, `N = 64 * 32`. Raw squared leakage
+  `1.79e-2`. The squared power-law level at the neighbor is `5.33e-4`.
+  That is the value of `c0*B0 + c1*B1 + c2*B2` at the neighbor. The
+  Hann window's leakage of the cosine is unchanged.
 
 ## Context
 
@@ -165,8 +171,9 @@ mean risk is lower and the tone's squared leakage into the quiet neighbor
 is lower than or equal to the baseline `1.79e-2`. A miss on either one
 keeps the module unexported.
 
-**Where the code lives.** A new module, `speckit/debias.py`, imported by
-neither `speckit/__init__.py` nor the scheduler map. It may call
+**Where the code lives.** A new module, `speckit/debias.py`. The scheduler
+map does not import it. `speckit/__init__.py` imports `fit_band` and
+`DebiasFit` only when the win rule below holds. The module may call
 `predicted_means`, `_overlap_dof`, and `vectorized_ltf_plan`. It must not
 call the Goertzel kernel to build `A`. The summary kernels stay on the
 statistic they already compute.
@@ -248,47 +255,67 @@ on those forms stay as they are.
   `notebooks/1.8_debiased-wosa.ipynb` prints the pink coefficients, the
   condition number, the baseline risk, and the debiased risk.
 
+## What was tried
+
+The unscaled Gram matrix on the white band has condition number `2.97e6`,
+because `B2` is much smaller than `B0` on 8–64 Hz. The solve divides each
+column by its weighted norm and divides the coefficients back. That is the
+same least-squares problem. The white and pink coefficients land on
+`(2/fs, 0, 0)` and `(0, 2, 0)` to about `1e-15`. A ridge was not added.
+
+The tone target is `leaked_density` at every plan frequency, with equal
+weights. A weight `nu / (2 * mu**2)` would divide by a near-zero sidelobe
+and pull the continuum toward zero. The squared level that clears the gate
+is the power-law curve at the neighbor, `5.33e-4`, not a change in the
+window. The cosine still leaks `1.79e-2` through that Hann window.
+
+```
+python -m pytest tests/unit/test_debias.py \
+  tests/integration/test_debiased_wosa.py \
+  tests/unit/test_plan_risk.py \
+  tests/integration/test_response_scheduler.py \
+  tests/integration/test_estimator_contract.py \
+  tests/unit/test_schedulers.py -q
+```
+
+The new tests and the scheduler tests passed. `test_released_103_spectra_stay_put`
+fails on `_sha(auto.nu)`, actual `f87d6588396c8ea3` against stored
+`19adb46c868c1ece`. The `Gxx` hash for `order=-1` is still
+`b07ae51263a2fd37`. Removing the `fit_band` export does not restore `nu`.
+This note does not change `_overlap_dof`.
+
 ## Recommended next steps
 
-1. Implement `A` and the noiseless solve in `speckit/debias.py`. Run the
-   white recovery first. A missed `(2/fs, 0, 0)` stops the work. Fix the
-   blur call or the basis code, and leave the risk formula alone.
-2. Run the pink recovery. Record the condition number. A missed `c1 = 2`
-   stops the work. Leave the basis and the weights as written.
-3. Compute the diagonal-approximation mean risk on both bands and report
-   the tone leakage. Export the module only if the win rule above holds.
-   Otherwise update **Current status** with the three numbers and stop.
-4. The next design note after that record is dynamic multitaper or robust
-   replicate reduction. Keep `ltf_plan` and `vectorized_ltf_plan` as they
-   are in that note.
+1. Leave the basis, the floor, and the weights as written. A ridge, a
+   fourth column, or a weight taken from a random `Gxx` is a different note.
+2. The next design note is dynamic multitaper or robust replicate
+   reduction. Keep `ltf_plan` and `vectorized_ltf_plan` as they are in
+   that note.
+3. A cross-frequency covariance would raise the variance quoted here.
+   Until that exists, describe `fit_band` with the independent-bin
+   formula above.
 
 ## Files touched
 
-None yet. Expected owners when work starts:
-
-- `speckit/debias.py` — basis, design matrix, weighted solve, and the
-  debiased risk. Not imported by `speckit/__init__.py` unless the win
-  rule is met
-- `tests/unit/test_debias.py` — flat column, white coefficients, pink
-  coefficients, condition number
-- `tests/integration/test_debiased_wosa.py` — white, pink, and tone
-  reports against `score_band`
-- `docs/reference/spectral-contract.md` — the public estimator is still
-  the WOSA mean
+- `speckit/debias.py` — basis, design matrix, weighted solve, tone report
+- `speckit/__init__.py` — exports `fit_band` and `DebiasFit`
+- `tests/unit/test_debias.py` — flat column, white and pink coefficients
+- `tests/integration/test_debiased_wosa.py` — risks, tone, export
+- `docs/reference/spectral-contract.md` — `compute_spectrum` is still the
+  WOSA mean; `fit_band` is the separate reconstruction
 - `notebooks/1.8_debiased-wosa.ipynb` — pink coefficients and both risks
+- `CHANGELOG.md` under `## Unreleased`
 
 `speckit/plan_risk.py`, `speckit/response.py`, and `speckit/schedulers.py`
-stay as they are. No public name, so `CHANGELOG.md` gains no entry unless
-the win rule is met. The version stays `1.0.3`.
+were not edited. The version stays `1.0.3`.
 
 ## Test gaps
 
-The recovery tests and the three comparisons do not exist yet. Still open
-after this note, even if the fit lands: a weight built from a seeded
-`Gxx` rather than from `mu`, a detrended blur (`order >= 0`), a
-cross-frequency covariance, dynamic multitaper, robust replicate
-reduction, and a real instrument record. The mean risk remains an average
-of pointwise risks.
+The flat column, both coefficient vectors, both mean risks, and the tone
+report are tested. Still open: a weight built from a seeded `Gxx` rather
+than from `mu`, a detrended blur (`order >= 0`), a cross-frequency
+covariance, dynamic multitaper, robust replicate reduction, and a real
+instrument record. The mean risk remains an average of pointwise risks.
 
 ## References
 

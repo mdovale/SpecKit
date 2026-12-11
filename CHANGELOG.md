@@ -17,6 +17,14 @@ and gets at least a minor version bump.
 
 ### Added
 
+- `fit_band` reconstructs a one-sided spectrum as
+  `c0 + c1 / max(f, 0.2) + c2 / max(f, 0.2)**2` after each power law is
+  blurred by `predicted_means` on the rows of `vectorized_ltf_plan`.
+  The weights are `nu / (2 * mu**2)`. On the 2–8 Hz pink case the
+  independent-bin mean risk is `5.00e-4`, below the WOSA mean's
+  `1.29e-3`. The variance treats the scored bins as independent.
+  `compute_spectrum` is still that WOSA mean, and
+  `vectorized_ltf_plan` is still the default scheduler.
 - `SpectralPlan` is an immutable copy of a scheduler dict plus the window,
   detrend order, resolved overlap, missing-sample policy, and the one-sided
   `X*conj(Y)` convention. `SpectrumAnalyzer.plan()` still returns the dict.

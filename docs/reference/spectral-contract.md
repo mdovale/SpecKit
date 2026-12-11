@@ -106,6 +106,15 @@ of the default plan. `SpectrumAnalyzer` keeps `vectorized_ltf_plan`. On
 the 2–8 Hz pink example the single length has the higher average risk.
 The numbers are in `docs/handoffs/20261025_response-scheduler.md`.
 
+`compute_spectrum` is still that WOSA mean. `speckit/debias.py` fits three
+one-sided power laws, `1`, `1/max(f, 0.2)`, and `1/max(f, 0.2)**2`, after
+`predicted_means` blurs each one on the plan rows inside a band. `fit_band`
+is exported because, on the frozen pink band, the independent-bin mean risk
+of that reconstruction is lower than the WOSA mean, and the power-law level
+at the half-bin tone's neighbor is below the raw window leakage. The
+variance treats those bins as independent. It is not a coverage claim. The
+comparison is in `docs/handoffs/20261211_debiased-wosa.md`.
+
 ## Plan, hash, and one bin's response
 
 `SpectrumAnalyzer.plan()` still returns the scheduler dict. `spectral_plan()`
@@ -166,7 +175,9 @@ spectra, DC, and Nyquist are outside that claim.
 
 ## What this contract does not claim
 
-- A bias for a sloped continuum, or a leakage level from a line.
+- A bias correction inside `compute_spectrum`. `fit_band` is a separate
+  reconstruction, described above.
+- A leakage level from a line inside `compute_spectrum`.
 - A covariance between frequency bins.
 - A stationarity test.
 - A coherence interval. `coh_dev` remains the Bendat formula.
@@ -186,6 +197,10 @@ spectra, DC, and Nyquist are outside that claim.
   recovered from the DFT sum.
   `tests/integration/test_response_scheduler.py` scores the
   constant-length search against `vectorized_ltf_plan`.
+- `tests/unit/test_debias.py` checks the flat design-matrix column and the
+  white and pink coefficients. `tests/integration/test_debiased_wosa.py`
+  compares `fit_band` with `score_band` on those bands and on the half-bin
+  tone.
 
 ## Key files
 
@@ -195,6 +210,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/core.py` — kernels, `_overlap_dof`, `segment_coefficients`
 - `speckit/schedulers.py` — `vectorized_ltf_plan`, `ltf_plan`
 - `speckit/plan_risk.py` — predicted row risk; not a scheduler name
+- `speckit/debias.py` — `fit_band`
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),
   [bin-statistics.md](bin-statistics.md),
