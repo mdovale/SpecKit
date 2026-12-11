@@ -69,6 +69,10 @@ identity. The checks are in
 identity. The intensity is the Hilbert-Schmidt plug-in. Whitening is
 not changed. The checks are in
 ``docs/handoffs/20261211h_spectral-shrinkage.md``.
+
+``partial_coherence`` reads partial coherence from the QLP precision
+``alpha * inv(S) + beta * I``. It does not call ``shrunk_matrix``.
+The checks are in ``docs/handoffs/20261211i_partial-coherence.md``.
 """
 
 from __future__ import annotations
@@ -524,3 +528,124 @@ def shrunk_matrix(
         out[index] = (1.0 - intensity) * gram + intensity * (t1 / n_chan) * eye
         rho[index] = intensity
     return out, rho
+
+
+def _gamma_from_precision(precision: np.ndarray) -> np.ndarray:
+    """Partial coherence of one Hermitian precision matrix.
+
+    Off-diagonal entry ``(a, b)`` is ``|C[a, b]|**2 / (C[a, a] C[b, b])``.
+    The diagonal is 1. The caller has already required a positive diagonal.
+    """
+    diag = np.real(np.diag(precision))
+    size = int(precision.shape[0])
+    gamma = np.eye(size, dtype=np.float64)
+    for row in range(size):
+        for col in range(row + 1, size):
+            value = float(abs(precision[row, col]) ** 2 / (diag[row] * diag[col]))
+            gamma[row, col] = value
+            gamma[col, row] = value
+    return gamma
+
+
+def partial_coherence(
+    matrix: np.ndarray, counts: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Partial coherence of the QLP precision of a spectral matrix.
+
+    On one row let ``S`` be the block, ``p`` the channel count, and
+    ``K`` the segment count. Schneider-Luftman and Walden (2016),
+    equation (15), estimate the precision as ``alpha * inv(S) + beta * I``.
+    ``alpha`` and ``beta`` are their equations (18) and (19), with the
+    section VII trace estimator:
+
+        t1 = real(trace(S))
+        t2 = real(trace(S @ S)) - t1**2 / K
+        r = t2 / t1**2
+        c0 = K**2 / ((K - p)**2 - 1)
+        q = K / (K - p)
+        D = c0 * p * r - q
+        alpha = (p * r - 1) / D
+        beta = (p / (D * t1)) * (c0 - q)
+
+    The partial coherence is ``|C[a, b]|**2 / (C[a, a] C[b, b])``, and
+    the diagonal is 1. ``alpha`` is not clipped. On a multiple of ``I``
+    it can be negative, and the partial coherence is still 0. The
+    moments need ``K > p + 1``. Rows with fewer segments are NaN.
+
+    Parameters
+    ----------
+    matrix : (nf, n_chan, n_chan) ndarray
+        One-sided spectral matrix, as stored on
+        ``SpectrumResult.spectral_matrix``.
+    counts : (nf,) ndarray
+        Segment count ``K`` on each row of the plan that produced
+        ``matrix``, as stored on ``SpectrumResult.K``.
+
+    Returns
+    -------
+    gamma : (nf, n_chan, n_chan) ndarray
+        Partial coherence. Rows with ``K <= n_chan + 1`` are NaN.
+    alpha, beta : (nf,) ndarray
+        QLP coefficients. NaN on the same rows. They are not clipped.
+
+    Raises
+    ------
+    ValueError
+        If ``matrix`` is not ``(nf, n_chan, n_chan)`` with
+        ``n_chan >= 1``, if ``counts`` is not ``(nf,)`` with every entry
+        at least 1, or if a row with ``K > n_chan + 1`` is singular,
+        has ``D <= 0``, or has a non-positive precision diagonal. The
+        singular test is ``trace <= 0`` or
+        ``lambda_min < sqrt(eps) * trace``. That row is not replaced
+        with a pseudoinverse.
+    """
+    blocks = np.asarray(matrix, dtype=np.complex128)
+    if blocks.ndim != 3 or blocks.shape[1] != blocks.shape[2] or blocks.shape[1] < 1:
+        raise ValueError("matrix must have shape (nf, n_chan, n_chan), n_chan >= 1.")
+    segments = np.asarray(counts)
+    if segments.shape != (int(blocks.shape[0]),):
+        raise ValueError(
+            f"counts must have shape ({blocks.shape[0]},), got {segments.shape}."
+        )
+    if np.any(segments < 1):
+        raise ValueError("every segment count must be at least 1.")
+    n_chan = int(blocks.shape[1])
+    gamma = np.full(blocks.shape, np.nan, dtype=np.float64)
+    alpha = np.full(int(blocks.shape[0]), np.nan, dtype=np.float64)
+    beta = np.full(int(blocks.shape[0]), np.nan, dtype=np.float64)
+    cutoff = float(np.sqrt(np.finfo(np.float64).eps))
+    eye = np.eye(n_chan, dtype=np.complex128)
+    for index in range(int(blocks.shape[0])):
+        count = int(segments[index])
+        if count <= n_chan + 1:
+            continue
+        gram = blocks[index]
+        t1 = float(np.real(np.trace(gram)))
+        if not t1 > 0.0:
+            raise ValueError(f"spectral matrix at row {index} has trace {t1!r} <= 0.")
+        smallest = float(np.linalg.eigvalsh(gram)[0])
+        if smallest / t1 < cutoff:
+            raise ValueError(
+                f"spectral matrix at row {index} is singular: "
+                f"lambda_min / trace = {smallest / t1:.3e} < sqrt(eps) = {cutoff:.3e}."
+            )
+        t2 = float(np.real(np.trace(gram @ gram))) - t1**2 / count
+        ratio = t2 / t1**2
+        level = count / (count - n_chan)
+        weight = count**2 / ((count - n_chan) ** 2 - 1.0)
+        denom = weight * n_chan * ratio - level
+        if not denom > 0.0:
+            raise ValueError(f"QLP denominator at row {index} is {denom!r} <= 0.")
+        scale = (n_chan * ratio - 1.0) / denom
+        offset = (n_chan / (denom * t1)) * (weight - level)
+        precision = scale * np.linalg.inv(gram) + offset * eye
+        diagonal = np.real(np.diag(precision))
+        smallest_diag = float(np.min(diagonal))
+        if not smallest_diag > 0.0:
+            raise ValueError(
+                f"precision diagonal at row {index} has minimum {smallest_diag!r} <= 0."
+            )
+        gamma[index] = _gamma_from_precision(precision)
+        alpha[index] = scale
+        beta[index] = offset
+    return gamma, alpha, beta

@@ -196,6 +196,18 @@ raises on it. The shrunk block passes the same cutoff.
 `whitening_matrix` is not called inside `shrunk_matrix`. The checks are
 in `docs/handoffs/20261211h_spectral-shrinkage.md`.
 
+`coh` is still the ordinary coherence `|Gxy|**2 / (Gxx Gyy)`.
+`partial_coherence(spectral_matrix, K)` is separate. It forms the QLP
+precision `alpha * inv(S) + beta * I` and reads
+`|C[a, b]|**2 / (C[a, a] C[b, b])`. `alpha` and `beta` are returned
+and are not clipped. Rows with `K <= n_chan + 1` are NaN. A singular
+later row raises `ValueError`. On `[[2, 1], [1, 2]]` at `K = 10`,
+`alpha = 3/25`, `beta = 17/42`, and the off-diagonal partial coherence
+is `1764/259081`. On three independent channels the mean QLP partial
+coherence is `0.00497008`, below the raw-inverse mean `0.0350436`.
+`partial_coherence` does not call `shrunk_matrix`. The checks are in
+`docs/handoffs/20261211i_partial-coherence.md`.
+
 ## Plan, hash, and one bin's response
 
 `SpectrumAnalyzer.plan()` still returns the scheduler dict. `spectral_plan()`
@@ -310,6 +322,10 @@ spectra, DC, and Nyquist are outside that claim.
 - `tests/unit/test_shrinkage.py` checks the scaled identity and the
   rank-1 closed form. `tests/integration/test_shrinkage.py` checks that
   three copies of one series become acceptable to `whitening_matrix`.
+- `tests/unit/test_partial_coherence.py` checks the identity and the
+  fractions `3/25`, `17/42`, and `1764/259081`.
+  `tests/integration/test_partial_coherence.py` checks the raw inverse
+  against `coh` and the independent-channel means.
 
 ## Key files
 
@@ -322,7 +338,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/debias.py` — `fit_band`
 - `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays Hann WOSA
 - `speckit/robust.py` — median of Hann group means; the public spectrum stays the Hann WOSA mean
-- `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual; `whitening_matrix` is its Hermitian inverse square root; `shrunk_matrix` is the Hilbert-Schmidt plug-in
+- `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual; `whitening_matrix` is its Hermitian inverse square root; `shrunk_matrix` is the Hilbert-Schmidt plug-in; `partial_coherence` is the QLP partial coherence
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),
   [bin-statistics.md](bin-statistics.md),

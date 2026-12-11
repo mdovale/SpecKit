@@ -82,6 +82,14 @@ and gets at least a minor version bump.
   shrunk `lambda_min / trace` is `1/9`. `whitening_matrix` raises on
   the raw block and accepts the shrunk block. Whitening is not edited.
   See `docs/handoffs/20261211h_spectral-shrinkage.md`.
+- `partial_coherence(spectral_matrix, K)` returns the partial coherence
+  of the QLP precision `alpha * inv(S) + beta * I`, and returns
+  `alpha` and `beta`. They are not clipped. Rows with
+  `K <= n_chan + 1` are NaN. A singular later row raises
+  `ValueError`, with no pseudoinverse. On `[[2, 1], [1, 2]]` at
+  `K = 10`, `alpha = 3/25` and the off-diagonal partial coherence is
+  `1764/259081`. Ordinary `coh` is unchanged. `shrunk_matrix` is not
+  called. See `docs/handoffs/20261211i_partial-coherence.md`.
 
 ## 1.0.3 — 2026-10-24
 
