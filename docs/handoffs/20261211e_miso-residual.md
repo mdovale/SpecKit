@@ -295,6 +295,9 @@ kept, and each amendment follows it.
 4. The next design note, after this one is recorded, is matrix
    whitening. It waits on a shrinkage rule. Keep
    `vectorized_ltf_plan` as it is in that note.
+   That note is `docs/handoffs/20261211f_matrix-whitening.md`. It uses
+   the singular refusal already settled here, and it does not add a
+   shrinkage rule.
 5. Added 11 Dec 2026. A residual uncertainty note should start from the
    low bias above. For independent segments the mean is `(1 - q / K)`
    times the true level. With overlap the effective `K` is smaller. It

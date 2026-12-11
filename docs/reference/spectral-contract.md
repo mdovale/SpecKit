@@ -160,6 +160,18 @@ singular input block on another row raises `ValueError` and is not
 replaced with a pseudoinverse. The checks are in
 `docs/handoffs/20261211e_miso-residual.md`.
 
+`Gxx` and `Gxy` are still the public one- and two-channel spectra.
+`whitening_matrix(spectral_matrix, K)` is the Hermitian positive-definite
+inverse square root of `G`, from `numpy.linalg.eigh`. On a row with
+`K >= n_chan` and `lambda_min >= sqrt(eps) * trace`, `W @ G @ W` is the
+identity. The identity is dimensionless. It is not the one-sided level
+`2 / fs`. Rows with `K < n_chan` are NaN. A later row that fails the
+eigenvalue test raises `ValueError` and is not replaced with a
+pseudoinverse. On the seeded three-channel series the largest absolute
+entry of `W @ G @ W - I` is `2.443e-15`. `compute_spectrum` does not
+apply `W` to the series. The checks are in
+`docs/handoffs/20261211f_matrix-whitening.md`.
+
 ## Plan, hash, and one bin's response
 
 `SpectrumAnalyzer.plan()` still returns the scheduler dict. `spectral_plan()`
@@ -264,6 +276,10 @@ spectra, DC, and Nyquist are outside that claim.
   `tests/integration/test_miso_residual.py` checks an exact linear
   dependence and prints the difference from
   `MISO_numeric_optimal_spectral_analysis`.
+- `tests/unit/test_whitening.py` checks the closed form, the diagonal,
+  the channel swap, the NaN rows, and the refusal of three copies of one
+  series. `tests/integration/test_whitening.py` prints the identity
+  error on three independent channels.
 
 ## Key files
 
@@ -276,7 +292,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/debias.py` — `fit_band`
 - `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays Hann WOSA
 - `speckit/robust.py` — median of Hann group means; the public spectrum stays the Hann WOSA mean
-- `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual
+- `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual; `whitening_matrix` is its Hermitian inverse square root
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),
   [bin-statistics.md](bin-statistics.md),
