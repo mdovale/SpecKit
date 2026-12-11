@@ -294,7 +294,8 @@ summary kernels stay on the statistic they already compute.
    update **Current status** with those numbers and stop.
 4. Phase 2 of the blueprint is then recorded. The next design note is
    a Phase 3 subject, the shared spectral matrix. Keep
-   `vectorized_ltf_plan` as it is in that note.
+   `vectorized_ltf_plan` as it is in that note. That note is
+   `docs/handoffs/20261211d_shared-spectral-matrix.md`.
 
 ## Files touched
 
