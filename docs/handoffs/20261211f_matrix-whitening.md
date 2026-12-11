@@ -35,8 +35,8 @@ Out:
   whitening, the ordinary coherence is 0 because the matrix is `I`.
   That is a consequence, not a new return value
 - the few-segment bias of `residual_spectrum`. The complement stays
-  uncorrected. Its uncertainty note is still
-  `docs/handoffs/20261211e_miso-residual.md`, step 5
+  uncorrected. Its note is
+  `docs/handoffs/20261211g_residual-bias.md`
 - any edit to `residual_spectrum`. A whitening that repairs the
   residual stays out
 - any edit to `ltf_plan`, `vectorized_ltf_plan`, `lpsd_plan`, or
@@ -255,9 +255,10 @@ and `UP045` on those forms stay as they are.
    `whitening_matrix` only if that entry is at most `1e-8` and the
    earlier checks passed. Otherwise update **Current status** and
    stop.
-4. The next design note after this one is the residual uncertainty in
-   step 5 of `docs/handoffs/20261211e_miso-residual.md`. It should
-   leave `residual_spectrum` as the uncorrected complement. Shrinkage,
+4. The next design note after this one is the residual bias in
+   step 5 of `docs/handoffs/20261211e_miso-residual.md`.
+   That note is `docs/handoffs/20261211g_residual-bias.md`. It
+   leaves `residual_spectrum` as the uncorrected complement. Shrinkage,
    for a matrix this note refuses, is the note after that. Keep
    `vectorized_ltf_plan` as it is.
 

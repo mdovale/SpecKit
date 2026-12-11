@@ -304,7 +304,8 @@ kept, and each amendment follows it.
    should state whether a correction uses `K`, `nu / 2`, or neither. It
    should check that correction against the 60-seed means recorded in
    **Current status**, and it should leave `residual_spectrum` as the
-   uncorrected complement.
+   uncorrected complement. That note is
+   `docs/handoffs/20261211g_residual-bias.md`.
 
 ## Files touched
 
