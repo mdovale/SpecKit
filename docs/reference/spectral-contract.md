@@ -168,6 +168,14 @@ errors of that 60-seed mean on those rows. None is selected.
 `residual_spectrum` is not multiplied by a factor. The comparison is in
 `docs/handoffs/20261211g_residual-bias.md`.
 
+On those same records the sample variance of the ratio, with divisor
+`59`, is `0.072630` at row 2, `0.052506` at row 12, and `0.002162` at
+row 40. The predictions `2 / nu`, `(K - q) / K**2`, and
+`(nu / 2 - q) / (nu / 2)**2` are not separated by three standard errors
+of that variance on those rows. None is selected. `residual_spectrum`
+is still the uncorrected complement. The comparison is in
+`docs/handoffs/20261211j_residual-variance.md`.
+
 `Gxx` and `Gxy` are still the public one- and two-channel spectra.
 `whitening_matrix(spectral_matrix, K)` is the Hermitian positive-definite
 inverse square root of `G`, from `numpy.linalg.eigh`. On a row with
@@ -319,6 +327,9 @@ spectra, DC, and Nyquist are outside that claim.
 - `tests/integration/test_residual_bias.py` recomputes the 60-seed
   residual means. None of `1`, `1 - q / K`, and `1 - q / (nu / 2)` is
   separated on rows 2, 12, and 40.
+- `tests/integration/test_residual_variance.py` recomputes the 60-seed
+  residual variances. None of `2 / nu`, `(K - q) / K**2`, and
+  `(nu / 2 - q) / (nu / 2)**2` is separated on rows 2, 12, and 40.
 - `tests/unit/test_shrinkage.py` checks the scaled identity and the
   rank-1 closed form. `tests/integration/test_shrinkage.py` checks that
   three copies of one series become acceptable to `whitening_matrix`.
