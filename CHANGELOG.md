@@ -74,6 +74,14 @@ and gets at least a minor version bump.
   series the largest absolute entry of `W @ G @ W - I` is
   `2.443e-15`. `compute_spectrum` does not apply `W` to the series.
   See `docs/handoffs/20261211f_matrix-whitening.md`.
+- `shrunk_matrix(spectral_matrix, K)` returns the one-sided matrix
+  shrunk toward `(tr(S) / n_chan) I`, and the intensity `rho`. `rho`
+  is the Hilbert-Schmidt plug-in
+  `1 / (1 - K/n_chan + K * tr(S@S) / tr(S)**2)`. It is not clipped.
+  On three copies of the lock channel, row 2 has `rho = 1/3` and the
+  shrunk `lambda_min / trace` is `1/9`. `whitening_matrix` raises on
+  the raw block and accepts the shrunk block. Whitening is not edited.
+  See `docs/handoffs/20261211h_spectral-shrinkage.md`.
 
 ## 1.0.3 — 2026-10-24
 

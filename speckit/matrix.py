@@ -64,11 +64,16 @@ is removed. On two channels it is ``GyyRx``. The checks are in
 root of the same matrix. On a row it accepts, ``W @ G @ W`` is the
 identity. The checks are in
 ``docs/handoffs/20261211f_matrix-whitening.md``.
+
+``shrunk_matrix`` loads the same matrix toward a multiple of the
+identity. The intensity is the Hilbert-Schmidt plug-in. Whitening is
+not changed. The checks are in
+``docs/handoffs/20261211h_spectral-shrinkage.md``.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -438,3 +443,84 @@ def whitening_matrix(matrix: np.ndarray, counts: np.ndarray) -> np.ndarray:
         scales = 1.0 / np.sqrt(eigenvalues)
         out[index] = (vectors * scales) @ vectors.conj().T
     return out
+
+
+def shrunk_matrix(
+    matrix: np.ndarray, counts: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Hilbert-Schmidt shrinkage of a one-sided spectral matrix.
+
+    On one row let ``S`` be the block and ``p`` the channel count. The
+    plug-in of Schneider-Luftman and Walden (2016), equations (7) and
+    (8), uses that sample block and the segment count ``K``:
+
+        t1 = real(trace(S))
+        t2 = real(trace(S @ S))
+        rho = 1 / (1 - K/p + K * t2 / t1**2)
+        S_star = (1 - rho) S + rho * (t1 / p) I
+
+    ``S_star`` stays one-sided, in the same units as ``S``. ``rho`` is
+    not clipped. The paper's ``K`` counts independent replicates. Here
+    ``K`` is the segment count, including overlapped segments.
+
+    Parameters
+    ----------
+    matrix : (nf, n_chan, n_chan) ndarray
+        One-sided spectral matrix, as stored on
+        ``SpectrumResult.spectral_matrix``.
+    counts : (nf,) ndarray
+        Segment count ``K`` on each row of the plan that produced
+        ``matrix``, as stored on ``SpectrumResult.K``.
+
+    Returns
+    -------
+    shrunk : (nf, n_chan, n_chan) ndarray
+        ``S_star`` on rows with ``K >= n_chan``. Rows with ``K < n_chan``
+        are NaN. A mean of ``K`` outer products has rank at most ``K``,
+        and shrinkage is not used to invent segments.
+    rho : (nf,) ndarray
+        Shrinkage intensity on each row. NaN where ``K < n_chan``.
+
+    Raises
+    ------
+    ValueError
+        If ``matrix`` is not ``(nf, n_chan, n_chan)`` with
+        ``n_chan >= 1``, if ``counts`` is not ``(nf,)`` with every entry
+        at least 1, or if a row with ``K >= n_chan`` has ``trace <= 0``,
+        a denominator below 1, or an intensity outside ``(0, 1]``.
+    """
+    blocks = np.asarray(matrix, dtype=np.complex128)
+    if blocks.ndim != 3 or blocks.shape[1] != blocks.shape[2] or blocks.shape[1] < 1:
+        raise ValueError("matrix must have shape (nf, n_chan, n_chan), n_chan >= 1.")
+    segments = np.asarray(counts)
+    if segments.shape != (int(blocks.shape[0]),):
+        raise ValueError(
+            f"counts must have shape ({blocks.shape[0]},), got {segments.shape}."
+        )
+    if np.any(segments < 1):
+        raise ValueError("every segment count must be at least 1.")
+    n_chan = int(blocks.shape[1])
+    out = np.full(blocks.shape, np.nan, dtype=np.complex128)
+    rho = np.full(int(blocks.shape[0]), np.nan, dtype=np.float64)
+    eye = np.eye(n_chan, dtype=np.complex128)
+    for index in range(int(blocks.shape[0])):
+        if int(segments[index]) < n_chan:
+            continue
+        gram = blocks[index]
+        t1 = float(np.real(np.trace(gram)))
+        if not t1 > 0.0:
+            raise ValueError(f"spectral matrix at row {index} has trace {t1!r} <= 0.")
+        t2 = float(np.real(np.trace(gram @ gram)))
+        denom = (
+            1.0 - float(segments[index]) / n_chan + float(segments[index]) * t2 / t1**2
+        )
+        if not denom >= 1.0:
+            raise ValueError(f"shrinkage denominator at row {index} is {denom!r} < 1.")
+        intensity = 1.0 / denom
+        if not 0.0 < intensity <= 1.0:
+            raise ValueError(
+                f"shrinkage intensity at row {index} is {intensity!r}, outside (0, 1]."
+            )
+        out[index] = (1.0 - intensity) * gram + intensity * (t1 / n_chan) * eye
+        rho[index] = intensity
+    return out, rho

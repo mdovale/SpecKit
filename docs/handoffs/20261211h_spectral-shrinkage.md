@@ -61,11 +61,24 @@ those checks stays out of the package.
 
 ## Current status
 
-Not started (11 Dec 2026). `whitening_matrix` raises when
-`lambda_min < sqrt(eps) * trace` on a row with `K >= n_chan`. Nothing
-in `speckit/matrix.py` shrinks `G`. The package version is `1.0.3`.
-`vectorized_ltf_plan` is still the default. The 60-seed residual means
-did not select a factor.
+Implemented (11 Dec 2026). `shrunk_matrix(matrix, counts)` in
+`speckit/matrix.py` returns `S_star` and `rho`.
+`speckit/__init__.py` exports it, because every check below passed.
+`whitening_matrix` was not edited. The version is `1.0.3`.
+`vectorized_ltf_plan` is still the default.
+
+- `S = 4 I`, `K = 3`, two channels. `rho = 1` and `S_star = S` within
+  `1e-12`.
+- Rank-1 `[[2, 2], [2, 2]]`, `K = 2`. `rho = 1/2` and `S_star` is
+  `[[2, 1], [1, 2]]` at relative `1e-12`. A channel swap matches.
+- Three copies of the lock channel, order `-1`. Row 2 is the first row
+  with `K >= 3`. Raw `lambda_min / trace = -1.6488e-16`, so
+  `whitening_matrix` raises. After shrinkage `rho = 0.333333` and
+  `lambda_min / trace = 0.111111`, which is `1/9`. Whitening the
+  shrunk matrix does not raise.
+- Three independent draws, seed `20261211`. Rows 0 and 1 are NaN. The
+  largest off-diagonal Frobenius ratio on the other rows is
+  `0.752229`, strictly below 1.
 
 ## Context
 
@@ -241,29 +254,29 @@ and `UP045` on those forms stay as they are.
 
 ## Files touched
 
-None yet. Expected owners when work starts:
-
-- `speckit/matrix.py` — `shrunk_matrix`. Not imported by
-  `speckit/__init__.py` unless the checks pass
+- `speckit/matrix.py` — `shrunk_matrix`. Imported by
+  `speckit/__init__.py` because the checks passed
+- `speckit/__init__.py` — exports `shrunk_matrix`
 - `tests/unit/test_shrinkage.py` — the scaled identity, the rank-1
   form, the permutation, and the NaN rows
 - `tests/integration/test_shrinkage.py` — the three copies, the
-  independent channels, and the printed ratios
+  independent channels, the printed ratios, and the export
 - `docs/reference/spectral-contract.md` — `rho` is the plug-in, and
   whitening is still unshrunk
 - `notebooks/1.15_spectral-shrinkage.ipynb` — `rho` and
   `lambda_min / trace` before and after
+- `CHANGELOG.md` — `shrunk_matrix` under Unreleased
 
 `speckit/systems.py`, `speckit/core.py`, `speckit/schedulers.py`,
 `speckit/debias.py`, `speckit/multitaper.py`, and `speckit/robust.py`
-stay as they are. `whitening_matrix` and `residual_spectrum` stay as
-they are. No public name, so `CHANGELOG.md` gains no entry unless the
-checks pass. The version stays `1.0.3`.
+stayed as they are. `whitening_matrix` and `residual_spectrum` stayed
+as they are. The version stays `1.0.3`.
 
 ## Test gaps
 
 The identity, the rank-1 form, the three-copy repair, and the
-off-diagonal ratio do not exist yet. Still open after this note:
+off-diagonal ratio are in `tests/unit/test_shrinkage.py` and
+`tests/integration/test_shrinkage.py`. Still open after this note:
 partial coherence, QLP-est, a residual variance, and a real instrument
 record.
 

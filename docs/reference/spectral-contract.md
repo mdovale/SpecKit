@@ -180,6 +180,22 @@ entry of `W @ G @ W - I` is `2.443e-15`. `compute_spectrum` does not
 apply `W` to the series. The checks are in
 `docs/handoffs/20261211f_matrix-whitening.md`.
 
+`whitening_matrix` is still that unshrunk inverse square root.
+`shrunk_matrix(spectral_matrix, K)` returns `S_star` and the intensity
+`rho`. With `p` the channel count,
+
+```
+rho = 1 / (1 - K/p + K * real(trace(S @ S)) / real(trace(S))**2)
+S_star = (1 - rho) S + rho * (real(trace(S)) / p) I
+```
+
+`S_star` stays one-sided. On three copies of the lock channel, row 2 has
+`rho = 1/3` and `lambda_min / trace = 1/9` after shrinkage. The raw
+block has `lambda_min / trace = -1.6488e-16`, and `whitening_matrix`
+raises on it. The shrunk block passes the same cutoff.
+`whitening_matrix` is not called inside `shrunk_matrix`. The checks are
+in `docs/handoffs/20261211h_spectral-shrinkage.md`.
+
 ## Plan, hash, and one bin's response
 
 `SpectrumAnalyzer.plan()` still returns the scheduler dict. `spectral_plan()`
@@ -291,6 +307,9 @@ spectra, DC, and Nyquist are outside that claim.
 - `tests/integration/test_residual_bias.py` recomputes the 60-seed
   residual means. None of `1`, `1 - q / K`, and `1 - q / (nu / 2)` is
   separated on rows 2, 12, and 40.
+- `tests/unit/test_shrinkage.py` checks the scaled identity and the
+  rank-1 closed form. `tests/integration/test_shrinkage.py` checks that
+  three copies of one series become acceptable to `whitening_matrix`.
 
 ## Key files
 
@@ -303,7 +322,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/debias.py` — `fit_band`
 - `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays Hann WOSA
 - `speckit/robust.py` — median of Hann group means; the public spectrum stays the Hann WOSA mean
-- `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual; `whitening_matrix` is its Hermitian inverse square root
+- `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual; `whitening_matrix` is its Hermitian inverse square root; `shrunk_matrix` is the Hilbert-Schmidt plug-in
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),
   [bin-statistics.md](bin-statistics.md),
