@@ -146,3 +146,13 @@ notebooks/__playground.ipynb
 ltpda/
 *.zip
 *.mat
+
+# ==============================
+# Local links (not part of this repo)
+# ==============================
+.cursor/
+AGENTS.md
+CLAUDE.md
+kickstart.md
+BACKLOG.md
+RESEARCH_NOTES.md
