@@ -160,6 +160,14 @@ singular input block on another row raises `ValueError` and is not
 replaced with a pseudoinverse. The checks are in
 `docs/handoffs/20261211e_miso-residual.md`.
 
+On the well-conditioned model, seeds `1000` to `1059`, the mean of that
+uncorrected residual divided by `2 / fs` is `0.274` at row 2, `0.915` at
+row 12, and `1.005` at row 40. The predictions `1`, `1 - q / K`, and
+`1 - q / (nu / 2)`, with `q = 2`, are not separated by three standard
+errors of that 60-seed mean on those rows. None is selected.
+`residual_spectrum` is not multiplied by a factor. The comparison is in
+`docs/handoffs/20261211g_residual-bias.md`.
+
 `Gxx` and `Gxy` are still the public one- and two-channel spectra.
 `whitening_matrix(spectral_matrix, K)` is the Hermitian positive-definite
 inverse square root of `G`, from `numpy.linalg.eigh`. On a row with
@@ -280,6 +288,9 @@ spectra, DC, and Nyquist are outside that claim.
   the channel swap, the NaN rows, and the refusal of three copies of one
   series. `tests/integration/test_whitening.py` prints the identity
   error on three independent channels.
+- `tests/integration/test_residual_bias.py` recomputes the 60-seed
+  residual means. None of `1`, `1 - q / K`, and `1 - q / (nu / 2)` is
+  separated on rows 2, 12, and 40.
 
 ## Key files
 

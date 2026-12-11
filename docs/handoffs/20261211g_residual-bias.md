@@ -48,17 +48,32 @@ floored Schur complement either way.
 
 ## Current status
 
-Not started (11 Dec 2026). `residual_spectrum` is exported. It returns
-the floored Schur complement and does not divide by `1 - q / K` or by
-`1 - q / (nu / 2)`. The package version is `1.0.3`.
-`vectorized_ltf_plan` is still the default.
+Recorded (11 Dec 2026). No prediction is selected. `residual_spectrum`
+stays the floored Schur complement. `residual_mean_scale` is not
+added. The package version is `1.0.3`. `vectorized_ltf_plan` is still
+the default.
 
-The bias is already measured. Over 60 records, seeds `1000` to `1059`,
-of the well-conditioned model below, the mean residual divided by
-`2 / fs` is `0.274` at row 2, `0.915` at row 12, and `1.005` at row 40.
-Those three figures are three-digit records from the residual note.
-The plan does not read the samples, so every seed has the same `K` and
-the same `nu`. On that plan:
+Seeds `1000` to `1059` print `0.274`, `0.915`, and `1.005`. The sample
+standard deviation uses divisor `59`.
+
+- Row 2. `K = 3`, `nu = 5.63060619547261`. Mean ratio `0.273612`,
+  `s = 0.269499`. Absolute errors: `1` is `0.726388`, `1 - q/K` is
+  `0.059721`, `1 - q/(nu/2)` is `0.015985`. Three standard errors are
+  `0.104377`. The overlap factor is closer, and it is not separated
+  from `1 - q/K`.
+- Row 12. `K = 17`, `nu = 30.64851787743483`. Mean ratio `0.914849`,
+  `s = 0.229142`. Absolute errors: `1` is `0.085151`, `1 - q/K` is
+  `0.032496`, `1 - q/(nu/2)` is `0.045361`. Three standard errors are
+  `0.088746`. The segment-count factor is closer, and it is not
+  separated from the overlap factor.
+- Row 40. `K = 511`, `nu = 916.0976075212957`. Mean ratio `1.005030`,
+  `s = 0.046492`. Absolute errors: `1` is `0.005031`, `1 - q/K` is
+  `0.008944`, `1 - q/(nu/2)` is `0.009397`. Three standard errors are
+  `0.018006`. None is separated from the others.
+
+The table rounds `nu` to six figures. The test locks the full values
+above at a relative tolerance of `1e-12`. The plan does not read the
+samples, so every seed has the same `K` and the same `nu`.
 
 | Row | `f` (Hz) | `K` | `nu` | `1 - q/K` | `1 - q/(nu/2)` |
 |-----|----------|-----|------|-----------|----------------|
@@ -205,29 +220,26 @@ and `UP045` on those forms stay as they are.
 
 ## Files touched
 
-None yet. Expected owners when work starts:
-
 - `tests/integration/test_residual_bias.py` — the 60-seed means, the
-  three errors, and the separation rule
-- `speckit/matrix.py` — `residual_mean_scale`, only if one prediction
-  is selected. `residual_spectrum` stays as it is
-- `speckit/__init__.py` — imports that function only in that case
+  three errors, and the separation rule. No prediction is selected
 - `docs/reference/spectral-contract.md` — the uncorrected complement,
-  and the selection outcome
+  and that none of the three predictions is selected
 - `notebooks/1.14_residual-bias.ipynb` — the three means and the three
   predictions
 
+`speckit/matrix.py` was not given `residual_mean_scale`.
+`residual_spectrum` stayed as it is. `speckit/__init__.py`,
 `speckit/systems.py`, `speckit/core.py`, `speckit/schedulers.py`,
 `speckit/debias.py`, `speckit/multitaper.py`, and `speckit/robust.py`
-stay as they are. No public name, so `CHANGELOG.md` gains no entry
-unless a prediction is selected. The version stays `1.0.3`.
+stayed as they are. No public name, so `CHANGELOG.md` has no new
+entry. The version stays `1.0.3`.
 
 ## Test gaps
 
-The 60-seed comparison does not exist yet. The few-segment bias is
-still only the three numbers in the residual note. Still open after
-this note: a residual variance, shrinkage, partial coherence, and a
-real instrument record.
+The 60-seed means, the three absolute errors, and the failed
+separation are in `tests/integration/test_residual_bias.py`. Still
+open after this note: a residual variance, shrinkage, partial
+coherence, and a real instrument record.
 
 ## References
 
