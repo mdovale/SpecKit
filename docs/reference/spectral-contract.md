@@ -115,6 +115,15 @@ at the half-bin tone's neighbor is below the raw window leakage. The
 variance treats those bins as independent. It is not a coverage claim. The
 comparison is in `docs/handoffs/20261211_debiased-wosa.md`.
 
+`compute_spectrum` is still that Hann WOSA mean. `speckit/multitaper.py`
+averages three DPSS tapers (`NW = 2`, `sym=False`, `norm=2`) on those
+same plan rows. One taper's variance reduces to `_overlap_dof`. On the
+2–8 Hz pink band the mean risk is `2.21e-3`, above the Hann mean's
+`1.29e-3`, at the same 784599 segment-samples. The half-bin tone's
+squared level is `6.49e-3`, below the Hann leakage `1.79e-2`. The pink
+result leaves the module out of the package export. The comparison is
+in `docs/handoffs/20261211b_dynamic-multitaper.md`.
+
 ## Plan, hash, and one bin's response
 
 `SpectrumAnalyzer.plan()` still returns the scheduler dict. `spectral_plan()`
@@ -201,6 +210,10 @@ spectra, DC, and Nyquist are outside that claim.
   white and pink coefficients. `tests/integration/test_debiased_wosa.py`
   compares `fit_band` with `score_band` on those bands and on the half-bin
   tone.
+- `tests/unit/test_multitaper.py` checks the flat identity, the one-taper
+  reduction to `_overlap_dof`, and the no-overlap variance.
+  `tests/integration/test_multitaper.py` scores the DPSS average against
+  `score_band` on the white, pink, and half-bin cases.
 
 ## Key files
 
@@ -211,6 +224,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/schedulers.py` — `vectorized_ltf_plan`, `ltf_plan`
 - `speckit/plan_risk.py` — predicted row risk; not a scheduler name
 - `speckit/debias.py` — `fit_band`
+- `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays Hann WOSA
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),
   [bin-statistics.md](bin-statistics.md),

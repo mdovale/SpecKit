@@ -56,23 +56,37 @@ module out of the public API. That outcome is still a finished result.
 
 ## Current status
 
-Not started (11 Dec 2026). No module builds a DPSS taper or averages
-one. `scipy.signal.windows.dpss` is available. `vectorized_ltf_plan` is
-still the default. `fit_band` is exported and is not the baseline here.
-The package version is `1.0.3`.
+Recorded 11 Dec 2026. `speckit/multitaper.py` averages three DPSS
+tapers, `NW = 2`, `sym=False`, `norm=2`, on the rows
+`vectorized_ltf_plan` already chose. One Hann taper matches
+`_overlap_dof`. A flat one-sided `G` comes back equal to `G` for one
+Hann taper and for the average of the three DPSS tapers. The pink mean
+risk is higher than the Hann WOSA mean, so `speckit/__init__.py` leaves
+the module unimported. The half-bin tone is lower than the Hann
+leakage. The package version is still `1.0.3`. `ltf_plan`,
+`vectorized_ltf_plan`, `fit_band`, and `_overlap_dof` were not edited.
 
-The Hann WOSA numbers this comparison must reproduce as its baseline,
-`order=-1`, from the scheduler note:
+Hann, `order=-1`, same scheduler settings as the response-scheduler
+note:
 
-- White. `fs = 256`, `N = 256 * 200`, band 8–64 Hz. Mean risk
-  `3.50e-8` at 921067 segment-samples. On this plan the shortest
-  segment in the band has length 21.
-- Pink. `fs = 256`, `N = 2**16`, band 2–8 Hz. Mean risk `1.29e-3` at
-  784599 segment-samples. Lengths in the band run from 162 to 479.
-  `fit_band` reported `5.00e-4` on these same rows. That number is not
-  the baseline.
+- White. `fs = 256`, `N = 256 * 200`, band 8–64 Hz, nine bins.
+  Multitaper mean risk `1.95e-8` against the WOSA mean `3.50e-8`, both
+  at 921067 segment-samples. `M = 3`, so the transform count is three
+  times the Hann count. The sample count is the plan's count. The
+  shortest segment in the band still has length 21.
+- Pink. `fs = 256`, `N = 2**16`, band 2–8 Hz, six bins. Lengths still
+  run from 162 to 479. Multitaper mean risk `2.21e-3` against the WOSA
+  mean `1.29e-3`, both at 784599 segment-samples. The same `NW`, `M`,
+  and variance formula as the white case. The mean variance fell from
+  `1.13e-3` to `6.77e-4`. The mean squared bias rose from `1.60e-4` to
+  `1.53e-3`. `fit_band`'s `5.00e-4` is a different estimator. The
+  higher multitaper risk keeps the module out of the public API.
 - Half-bin tone. `fs = 64`, `N = 64 * 32`. The analysis bin nearest
-  8 Hz has length 36. Raw squared leakage `1.79e-2`.
+  8 Hz has length 36. Hann squared leakage `1.79e-2`. The square of
+  the averaged DPSS level in the neighbor one resolution step higher
+  is `6.49e-3`. That square is the bias term alone.
+
+The next design note is robust replicate reduction.
 
 ## Context
 
@@ -254,28 +268,28 @@ kernels stay on the statistic they already compute.
 
 ## Files touched
 
-None yet. Expected owners when work starts:
-
 - `speckit/multitaper.py` — DPSS tapers, the averaged one-sided mean,
-  and the overlap variance. Not imported by `speckit/__init__.py`
-  unless the win rule is met
+  and the overlap variance. `speckit/__init__.py` does not import it
 - `tests/unit/test_multitaper.py` — flat identity, one-taper reduction,
-  no-overlap identity
+  no-overlap identity, pairwise sum
 - `tests/integration/test_multitaper.py` — white, pink, and tone
-  against `score_band`
+  against `score_band`. The pink risk is the higher one.
+  `pyproject.toml` sets pytest `--import-mode=importlib` so this file
+  and the unit module can share the basename `test_multitaper`
 - `docs/reference/spectral-contract.md` — the public spectrum is still
-  the Hann WOSA mean unless the win rule is met
-- `notebooks/1.9_multitaper.ipynb` — pink risks, `NW`, and `M`
+  the Hann WOSA mean
+- `notebooks/1.9_multitaper.ipynb` — pink and white risks, `NW`, and `M`
 
 `speckit/plan_risk.py`, `speckit/debias.py`, `speckit/response.py`,
-`speckit/core.py`, and `speckit/schedulers.py` stay as they are. No
-public name, so `CHANGELOG.md` gains no entry unless the win rule is
-met. The version stays `1.0.3`.
+`speckit/core.py`, and `speckit/schedulers.py` were not edited. No
+public name, so `CHANGELOG.md` has no new entry. The version stays
+`1.0.3`.
 
 ## Test gaps
 
 The flat identity, the one-taper reduction, the no-overlap identity,
-and the three comparisons do not exist yet. Still open after this note:
+and the three comparisons are in `tests/unit/test_multitaper.py` and
+`tests/integration/test_multitaper.py`. Still open after this note:
 adaptive taper weights, a detrended taper (`order >= 0`), a
 cross-frequency covariance, robust replicate reduction, and a real
 instrument record. The mean risk remains an average of pointwise risks.

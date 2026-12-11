@@ -45,6 +45,12 @@ where = ["."]
 include = ["speckit*"]
 exclude = ["tests*", "notebooks*"]
 
+[tool.pytest.ini_options]
+# Pytest's default import mode names a test module by its basename.
+# tests/unit/test_multitaper.py and tests/integration/test_multitaper.py
+# would otherwise collide. importlib keeps each file's path.
+addopts = "--import-mode=importlib"
+
 [tool.ruff]
 line-length = 88
 
