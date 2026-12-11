@@ -41,6 +41,13 @@ and gets at least a minor version bump.
   degrees of freedom. The interval assumes a locally white Gaussian
   process, ignores the detrend, and is not a simultaneous band. See
   `docs/reference/spectral-contract.md`.
+- `robust_level` is the median of means of 16 one-sided Hann replicates.
+  `robust_band` returns that level and the Hann WOSA mean on the rows of
+  a plan. Neither level is divided by `ln(2)`. On the seeded 8–64 Hz
+  white series with 20 impulses of amplitude 50, the robust band error
+  is `5.53e-7`, below the WOSA error `5.80e-5`. `compute_spectrum` is
+  still the Hann WOSA mean. See
+  `docs/handoffs/20261211c_robust-replicates.md`.
 
 ## 1.0.3 — 2026-10-24
 

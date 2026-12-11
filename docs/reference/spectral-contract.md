@@ -124,6 +124,18 @@ squared level is `6.49e-3`, below the Hann leakage `1.79e-2`. The pink
 result leaves the module out of the package export. The comparison is
 in `docs/handoffs/20261211b_dynamic-multitaper.md`.
 
+`compute_spectrum` is still that Hann WOSA mean. `speckit/robust.py`
+replaces the average of the Hann replicates with the median of means of
+groups of 16. The one-sided replicate is `2 * |X|**2 / (fs * S2)`. The
+level is not divided by `ln(2)` or by the gamma median of a group mean.
+On one seeded white series, `fs = 256` and `N = 256 * 200`, the 8–64 Hz
+band errors are `2.68e-8` for the WOSA mean and `6.22e-8` for the robust
+level, at 921067 segment-samples. With 20 impulses of amplitude 50 the
+errors are `5.80e-5` and `5.53e-7`. The robust error is lower. The
+half-bin tone ratio is `1.000004`, above the midpoint of 1 and `ln(2)`.
+The names are exported. The default estimator remains the Hann mean. The
+comparison is in `docs/handoffs/20261211c_robust-replicates.md`.
+
 ## Plan, hash, and one bin's response
 
 `SpectrumAnalyzer.plan()` still returns the scheduler dict. `spectral_plan()`
@@ -214,6 +226,11 @@ spectra, DC, and Nyquist are outside that claim.
   reduction to `_overlap_dof`, and the no-overlap variance.
   `tests/integration/test_multitaper.py` scores the DPSS average against
   `score_band` on the white, pink, and half-bin cases.
+- `tests/unit/test_robust.py` checks that identical replicates return
+  themselves and that 200 no-overlap trials land on the gamma median.
+  `tests/integration/test_robust_replicates.py` scores the robust level
+  against the Hann mean on the clean white series, the same series with
+  20 impulses, and the half-bin cosine.
 
 ## Key files
 
@@ -225,6 +242,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/plan_risk.py` — predicted row risk; not a scheduler name
 - `speckit/debias.py` — `fit_band`
 - `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays Hann WOSA
+- `speckit/robust.py` — median of Hann group means; the public spectrum stays the Hann WOSA mean
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),
   [bin-statistics.md](bin-statistics.md),

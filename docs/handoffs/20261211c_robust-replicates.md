@@ -65,12 +65,39 @@ result.
 
 ## Current status
 
-Not started (11 Dec 2026). `compute_single_bin(..., storage="replicates")`
-stores `Xseg`. The mean of `|Xseg|**2` is `XX`. The one-sided density
-is `Gxx = 2 * XX / (fs * S2)`. No reduction takes a median of those
-replicates. `vectorized_ltf_plan` is still the default.
-`compute_spectrum` still returns the Hann WOSA mean. The package
-version is `1.0.3`.
+Implemented (11 Dec 2026). `speckit/robust.py` returns the median of
+means of 16 one-sided Hann replicates,
+`p_k = 2 * |Xseg|**2 / (fs * S2)`. `import speckit` exports
+`robust_level`, `robust_band`, and `RobustBand`. `compute_spectrum`
+still returns the Hann WOSA mean. `vectorized_ltf_plan` is still the
+default. The package version is `1.0.3`. The level is not divided by
+`ln(2)` or by the gamma median.
+
+The clean gamma check passed. Two hundred trials, seeds
+`20261211 + trial`, `K = 640`, no overlap, Hann, `order=-1`,
+`fs = 256`, `L = 64`, frequency 16 Hz, 40 groups. The sample mean of
+the robust levels was `7.655223e-3`. The gamma median
+`gamma.median(16, scale=(2/fs)/16)` is `7.650356e-3`. The standard
+error of that sample mean was `2.819e-5`, so the difference is 0.17
+standard errors. The one-sided truth `2/fs = 7.8125e-3` is 5.58
+standard errors away.
+
+Clean white band, seed `20261211`, 8–64 Hz, 921067 segment-samples.
+WOSA error `2.676103e-8`. Robust error `6.222460e-8`. The groups on
+those nine plan rows are 56, 70, 86, 106, 133, 164, 199, 246, and 304.
+
+Contaminated series, the same seed plus the 20 impulses of amplitude
+50. WOSA error `5.797676e-5`. Robust error `5.529664e-7`. The robust
+error is lower.
+
+Half-bin cosine, `fs = 64`, `N = 64 * 32`, length 36. Hann squared
+leakage `1.786329e-2`. The robust neighbor level divided by the Hann
+WOSA neighbor level is `1.000004`. The midpoint of 1 and `ln(2)` is
+`0.846574`. The midpoint of 1 and `1/ln(2)` is `1.221348`. The ratio
+lies between them, so a division by `ln(2)` fails that check.
+
+The win rule holds, so the module is exported. The default estimator
+is unchanged.
 
 The Hann WOSA numbers a clean comparison must reproduce, from the
 scheduler note and the two prototypes already recorded:
@@ -271,28 +298,27 @@ summary kernels stay on the statistic they already compute.
 
 ## Files touched
 
-None yet. Expected owners when work starts:
-
-- `speckit/robust.py` — group means and their median. Not imported by
-  `speckit/__init__.py` unless the win rule is met
+- `speckit/robust.py` — group means and their median. Imported by
+  `speckit/__init__.py` because the win rule was met
 - `tests/unit/test_robust.py` — identical replicates, the three-group
   toy, and the gamma median check
 - `tests/integration/test_robust_replicates.py` — clean white,
   contaminated white, and the half-bin cosine
 - `docs/reference/spectral-contract.md` — the public spectrum is still
-  the Hann WOSA mean unless the win rule is met
+  the Hann WOSA mean
 - `notebooks/1.10_robust-replicates.ipynb` — group length and both
   white errors
+- `CHANGELOG.md` — `robust_level` and `robust_band` under Unreleased
 
 `speckit/plan_risk.py`, `speckit/debias.py`, `speckit/multitaper.py`,
-`speckit/core.py`, and `speckit/schedulers.py` stay as they are. No
-public name, so `CHANGELOG.md` gains no entry unless the win rule is
-met. The version stays `1.0.3`.
+`speckit/core.py`, and `speckit/schedulers.py` stayed as they are. The
+version stays `1.0.3`.
 
 ## Test gaps
 
 The identical-replicate identity, the three-group toy, the gamma
-check, and the three comparisons do not exist yet. Still open after
+check, and the three comparisons are in `tests/unit/test_robust.py`
+and `tests/integration/test_robust_replicates.py`. Still open after
 this note: a robust cross-spectrum, a detrend of order `0` or higher,
 a group length other than 16, adaptive taper weights, and a real
 instrument record. The band error remains an average of pointwise
