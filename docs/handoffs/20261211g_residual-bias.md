@@ -216,7 +216,9 @@ and `UP045` on those forms stay as they are.
    all three rows. Leave `residual_spectrum` uncorrected either way.
    If none is separated, update **Current status** and stop.
 4. The next design note after this one is shrinkage, for a matrix
-   `whitening_matrix` refuses. Keep `vectorized_ltf_plan` as it is.
+   `whitening_matrix` refuses. That note is
+   `docs/handoffs/20261211h_spectral-shrinkage.md`. Keep
+   `vectorized_ltf_plan` as it is.
 
 ## Files touched
 

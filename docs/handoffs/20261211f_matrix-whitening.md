@@ -259,7 +259,8 @@ and `UP045` on those forms stay as they are.
    step 5 of `docs/handoffs/20261211e_miso-residual.md`.
    That note is `docs/handoffs/20261211g_residual-bias.md`. It
    leaves `residual_spectrum` as the uncorrected complement. Shrinkage,
-   for a matrix this note refuses, is the note after that. Keep
+   for a matrix this note refuses, is
+   `docs/handoffs/20261211h_spectral-shrinkage.md`. Keep
    `vectorized_ltf_plan` as it is.
 
 ## Files touched
