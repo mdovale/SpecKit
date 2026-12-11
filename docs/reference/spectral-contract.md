@@ -136,6 +136,17 @@ half-bin tone ratio is `1.000004`, above the midpoint of 1 and `ln(2)`.
 The names are exported. The default estimator remains the Hann mean. The
 comparison is in `docs/handoffs/20261211c_robust-replicates.md`.
 
+`compute_spectrum` still returns `Gxx` for one channel and `Gxy` for
+two. `SpectrumResult.spectral_matrix` has shape `(nf, n_chan, n_chan)`.
+Entry `[j, a, b]` is `2 * mean(z_a * conj(z_b)) / (fs * S2)`. For one
+channel the diagonal is that call's `Gxx`. For two channels `[j, 0, 1]`
+is that call's `Gxy`. Three or more channels, shaped `(n_chan, n_time)`,
+share one plan. Their matrix is the mean of the
+`segment_coefficients` outer products. On the 1.0.3 lock the `Gxx` and
+`Gxy` hashes are unchanged. Three copies of one series give a rank-1
+matrix. The attribute `G` is still `Gxx` or `None`. The comparison is in
+`docs/handoffs/20261211d_shared-spectral-matrix.md`.
+
 ## Plan, hash, and one bin's response
 
 `SpectrumAnalyzer.plan()` still returns the scheduler dict. `spectral_plan()`
@@ -231,6 +242,10 @@ spectra, DC, and Nyquist are outside that claim.
   `tests/integration/test_robust_replicates.py` scores the robust level
   against the Hann mean on the clean white series, the same series with
   20 impulses, and the half-bin cosine.
+- `tests/unit/test_spectral_matrix.py` checks that three copies of one
+  series give a rank-1 matrix. `tests/integration/test_spectral_matrix.py`
+  checks the 1.0.3 `Gxx` and `Gxy` hashes and the third channel against
+  `segment_coefficients`.
 
 ## Key files
 
@@ -243,6 +258,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/debias.py` — `fit_band`
 - `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays Hann WOSA
 - `speckit/robust.py` — median of Hann group means; the public spectrum stays the Hann WOSA mean
+- `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),
   [bin-statistics.md](bin-statistics.md),

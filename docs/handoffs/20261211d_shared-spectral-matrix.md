@@ -66,15 +66,37 @@ the outer-product mean on the third channel below, stays out of
 
 ## Current status
 
-Not started (11 Dec 2026). `SpectrumAnalyzer` accepts a 1-D series or a
-`2×N` / `N×2` pair. Any other 2-D shape raises `ValueError`. The
-scheduler runs once per call. `segment_coefficients` returns the direct
-coefficient of one series, and of a second series when one is passed.
-`_bin_stats` returns `(MXX, MYY, mu_r, mu_i, M2)` for that pair.
-`Gxx = 2 * XX / (fs * S2)` and `Gxy = 2 * XY / (fs * S2)`, with
-`XY = mean(X * conj(Y))`. `SpectrumResult.G` is `Gxx` on an
-auto-spectrum and `None` on a cross-spectrum. The package version is
-`1.0.3`. `vectorized_ltf_plan` is still the default.
+Implemented (11 Dec 2026). `speckit/matrix.py` builds the one-sided
+matrix. `compute_spectrum` accepts `(n_chan, n_time)` when `n_chan > 2`
+and `n_time` is longer than `n_chan`. A square layout such as `(3, 3)`
+still raises. `SpectrumResult.spectral_matrix` has shape
+`(nf, n_chan, n_chan)`. For one channel it is that call's `Gxx`. For
+two channels `[j, 0, 1]` is that call's `Gxy`. For three or more
+channels the entries are the mean of `z_a * conj(z_b)` from
+`segment_coefficients`. `SpectrumResult.G` is unchanged. The package
+version is `1.0.3`. `vectorized_ltf_plan` was not edited.
+
+The four checks passed.
+
+- Lock, orders `-1`, `0`, `1`, and `2`. The real part of
+  `spectral_matrix[:, 0, 0]` hashes as the locked `Gxx`. The bytes of
+  `spectral_matrix[:, 0, 1]` hash as the locked `Gxy`. The plan has 47
+  frequencies. `nu` is still `f87d6588396c8ea3`.
+- Three copies of channel 0, order `-1`. Every entry equals the
+  diagonal. The largest eigenvalue over `3` times the diagonal runs
+  from `0.9999999999999998` to `1.0000000000000004`.
+- The third channel, orders `-1` and `0`, matches the outer-product
+  mean from `segment_coefficients` on the stored plan at relative
+  tolerance `1e-12`.
+- Each block is Hermitian to a few ulps. The smallest eigenvalue stays
+  above `-n_chan * K * eps * trace`.
+
+`segment_coefficients` and the bin-statistic mean differ by about
+`1e-13` relative on this lock. The 1- and 2-channel matrix is filled
+from `XX`, `YY`, and `XY` so the hashes stay the kernel's bytes. The
+3-channel matrix is the coefficient mean. On the delayed pair, those
+two accumulations of `[j, 0, 1]` differ by at most `6.25e-14` relative
+to `|Gxy|`.
 
 The 1.0.3 lock a compatible matrix must keep, from
 `tests/integration/test_estimator_contract.py`:
@@ -239,12 +261,9 @@ array with `n_chan > 2` is `(n_chan, n_time)` only.
 
 ## Files touched
 
-None yet. Expected owners when work starts:
-
-- `speckit/matrix.py` — outer-product mean and one-sided scale. Not
-  imported by `speckit/__init__.py` unless the checks pass
-- `speckit/analysis.py` — `(n_chan, n_time)` and `spectral_matrix`,
-  only if the checks pass
+- `speckit/matrix.py` — outer-product mean and the pair-slice fill.
+  Imported by `speckit/__init__.py` because the checks passed
+- `speckit/analysis.py` — `(n_chan, n_time)` and `spectral_matrix`
 - `tests/unit/test_spectral_matrix.py` — identical channels, Hermitian
   symmetry, eigenvalue floor
 - `tests/integration/test_spectral_matrix.py` — lock hashes and the
@@ -253,16 +272,17 @@ None yet. Expected owners when work starts:
   public pair spectra
 - `notebooks/1.11_spectral-matrix.ipynb` — `n_chan`, the eigenvalue
   ratio, and one off-diagonal comparison
+- `CHANGELOG.md` — `spectral_matrix` under Unreleased
 
 `speckit/core.py`, `speckit/schedulers.py`, `speckit/systems.py`,
 `speckit/debias.py`, `speckit/multitaper.py`, and `speckit/robust.py`
-stay as they are. No public name, so `CHANGELOG.md` gains no entry
-unless the checks pass. The version stays `1.0.3`.
+stayed as they are. The version stays `1.0.3`.
 
 ## Test gaps
 
 The identical-channel identity, the lock-hash comparison, and the
-third-channel outer product do not exist yet. Still open after this
+third-channel outer product are in `tests/unit/test_spectral_matrix.py`
+and `tests/integration/test_spectral_matrix.py`. Still open after this
 note: whitening, partial coherence, a MISO residual of this matrix,
 shrinkage, a matrix uncertainty, a full-plan replicate cube, and a
 real instrument record.

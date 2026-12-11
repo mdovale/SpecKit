@@ -1,0 +1,274 @@
+# BSD 3-Clause License
+#
+# Copyright (c) 2025, Miguel Dovale (University of Arizona),
+# Gerhard Heinzel (Albert Einstein Institute).
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice, this
+#    list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+#    this list of conditions and the following disclaimer in the documentation
+#    and/or other materials provided with the distribution.
+#
+# 3. Neither the name of the copyright holder nor the names of its
+#    contributors may be used to endorse or promote products derived from
+#    this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+# DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+# SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+# CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+# OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+# This software may be subject to U.S. export control laws. By accepting this
+# software, the user agrees to comply with all applicable U.S. export laws and
+# regulations. User has the responsibility to obtain export licenses, or other
+# export authority as may be required before exporting such information to
+# foreign countries or providing access to foreign persons.
+#
+"""One-sided spectral matrix from one set of channel coefficients.
+
+``import speckit`` exports ``spectral_matrix``. ``compute_spectrum``
+stores the matrix on ``SpectrumResult.spectral_matrix``. For one
+channel the entry is the ``Gxx`` of that call. For two channels the
+off-diagonal is the ``Gxy`` of that call, ``X * conj(Y)``. Those two
+cases are filled from the bin statistics the call already reduced, so
+the 1.0.3 hashes stay the bytes of ``Gxx`` and ``Gxy``. Three or more
+channels use ``segment_coefficients`` and the mean written below.
+``SpectrumResult.G`` is unchanged.
+
+At frequency ``f_j``, segment ``k`` contributes the direct coefficient
+``z_a[k]`` of channel ``a`` from ``segment_coefficients``. The one-sided
+matrix is
+
+    G[j, a, b] = 2 * mean_k(z_a[k] * conj(z_b[k])) / (fs * S2)
+
+with ``S2 = sum(w**2)``. The factor 2 is the factor ``Gxx`` uses,
+including at DC and Nyquist. ``G[j, b, a] = conj(G[j, a, b])``. The
+comparison is in ``docs/handoffs/20261211d_shared-spectral-matrix.md``.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+import numpy as np
+
+from speckit.core import _build_Q, segment_coefficients
+
+
+def _as_channels(channels: np.ndarray) -> np.ndarray:
+    samples = np.asarray(channels, dtype=np.float64)
+    if samples.ndim != 2 or samples.shape[0] < 1 or samples.shape[1] < 1:
+        raise ValueError("channels must have shape (n_chan, N).")
+    return np.ascontiguousarray(samples)
+
+
+def _require_order(order: int) -> None:
+    if int(order) not in (-1, 0, 1, 2):
+        raise ValueError(f"order must be one of {{-1, 0, 1, 2}}, got {order!r}.")
+
+
+def one_sided_outer(coefficients: np.ndarray, fs: float, s2: float) -> np.ndarray:
+    """One-sided mean of ``z z.H`` for one frequency.
+
+    ``coefficients`` has shape ``(K, n_chan)``. Entry ``(a, b)`` is
+    ``2 * mean(z_a * conj(z_b)) / (fs * S2)``. That is ``Gxx`` on the
+    diagonal and ``Gxy = X * conj(Y)`` off it.
+
+    Parameters
+    ----------
+    coefficients : (K, n_chan) ndarray
+        Direct coefficients, one column per channel.
+    fs : float
+        Sampling frequency in Hz. Must be positive.
+    s2 : float
+        Sum of squares of the window. Must be positive.
+
+    Returns
+    -------
+    (n_chan, n_chan) ndarray
+        One-sided spectral matrix at this frequency.
+
+    Raises
+    ------
+    ValueError
+        If ``coefficients`` is not 2-D, or ``fs * S2`` is not a positive
+        finite value.
+    """
+    coef = np.asarray(coefficients)
+    if coef.ndim != 2 or coef.shape[0] < 1 or coef.shape[1] < 1:
+        raise ValueError("coefficients must have shape (K, n_chan).")
+    scale = float(fs) * float(s2)
+    if not np.isfinite(scale) or scale <= 0.0:
+        raise ValueError(f"fs * S2 must be positive and finite, got {scale!r}.")
+    products = coef[:, :, None] * np.conj(coef[:, None, :])
+    return np.mean(products, axis=0) * (2.0 / scale)
+
+
+def pair_matrix(
+    xx: np.ndarray,
+    s2: np.ndarray,
+    fs: float,
+    yy: Optional[np.ndarray] = None,
+    xy: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """One- or two-channel matrix from the bin statistics of this call.
+
+    ``Gxx = 2 * XX / (fs * S2)`` with the same ``numpy.divide`` as
+    ``SpectrumResult.Gxx``. A second channel adds ``Gyy`` and ``Gxy``,
+    and sets ``G[j, 1, 0] = conj(Gxy)``. ``Pxy = X * conj(Y)``.
+
+    Parameters
+    ----------
+    xx : (nf,) ndarray
+        Mean of ``|X|**2`` for channel 0.
+    s2 : (nf,) ndarray
+        Sum of squares of the window at each frequency.
+    fs : float
+        Sampling frequency in Hz.
+    yy : (nf,) ndarray, optional
+        Mean of ``|Y|**2``. Required together with ``xy`` for two
+        channels. Defaults to None.
+    xy : (nf,) ndarray, optional
+        Mean of ``X * conj(Y)``. Defaults to None.
+
+    Returns
+    -------
+    (nf, n_chan, n_chan) ndarray
+        One-sided matrix. ``n_chan`` is 1 when ``yy`` is omitted.
+
+    Raises
+    ------
+    ValueError
+        If one of ``yy`` and ``xy`` is given without the other.
+    """
+    if (yy is None) != (xy is None):
+        raise ValueError("yy and xy are both required for a second channel.")
+    power = np.asarray(xx, dtype=np.float64)
+    weight = np.asarray(s2, dtype=np.float64)
+    gxx = np.divide(
+        2.0 * power,
+        float(fs) * weight,
+        out=np.zeros_like(power),
+        where=(weight != 0),
+    )
+    diagonal = np.zeros(gxx.shape, dtype=np.complex128)
+    diagonal.real = gxx
+    if yy is None:
+        return diagonal.reshape(-1, 1, 1)
+    cross_power = np.asarray(yy, dtype=np.float64)
+    gyy = np.divide(
+        2.0 * cross_power,
+        float(fs) * weight,
+        out=np.zeros_like(cross_power),
+        where=(weight != 0),
+    )
+    cross = np.asarray(xy, dtype=np.complex128)
+    gxy = np.divide(
+        2.0 * cross,
+        float(fs) * weight,
+        out=np.zeros_like(cross),
+        where=(weight != 0),
+    )
+    other = np.zeros(gyy.shape, dtype=np.complex128)
+    other.real = gyy
+    out = np.empty((int(gxx.size), 2, 2), dtype=np.complex128)
+    out[:, 0, 0] = diagonal
+    out[:, 1, 1] = other
+    out[:, 0, 1] = gxy
+    out[:, 1, 0] = np.conj(gxy)
+    return out
+
+
+def spectral_matrix(
+    channels: np.ndarray,
+    fs: float,
+    plan: Dict[str, Any],
+    windows: Dict[int, np.ndarray],
+    order: int = 0,
+) -> np.ndarray:
+    """One-sided spectral matrix on every row of one plan.
+
+    Every channel uses the starts ``D``, the length ``L``, and the window
+    stored for that row. The detrend is the per-channel projection of
+    ``order``, applied before the window. The matrix is not detrended
+    again after the average.
+
+    Parameters
+    ----------
+    channels : (n_chan, N) ndarray
+        Real series, one channel per row.
+    fs : float
+        Sampling frequency in Hz. Must be positive.
+    plan : dict
+        Scheduler output with ``f``, ``L``, and ``D``. One plan for every
+        channel.
+    windows : dict
+        Maps a segment length to the window samples the analyzer uses
+        for that length.
+    order : int, optional
+        Detrend order: ``-1`` window only, ``0`` mean removal, ``1`` or
+        ``2`` polynomial. Defaults to 0.
+
+    Returns
+    -------
+    (nf, n_chan, n_chan) ndarray
+        One-sided matrix. ``G[:, 0, 0]`` is the auto-spectrum of channel
+        0. ``G[:, 0, 1]`` is ``X * conj(Y)`` scaled like ``Gxy``.
+
+    Raises
+    ------
+    ValueError
+        If ``order`` is not supported, ``fs`` is not positive, the plan
+        has no frequencies, or a row's length has no window.
+    """
+    _require_order(order)
+    if not np.isfinite(fs) or float(fs) <= 0.0:
+        raise ValueError(f"fs must be a positive finite float, got {fs!r}.")
+    samples = _as_channels(channels)
+    freqs = np.asarray(plan["f"], dtype=np.float64)
+    lengths = np.asarray(plan["L"], dtype=np.int64)
+    if freqs.shape != lengths.shape or freqs.ndim != 1 or freqs.size < 1:
+        raise ValueError("plan f and L must be non-empty 1D arrays of equal length.")
+    n_chan = int(samples.shape[0])
+    out = np.empty((int(freqs.size), n_chan, n_chan), dtype=np.complex128)
+    bases: Dict[int, Optional[np.ndarray]] = {}
+    for index in range(int(freqs.size)):
+        length = int(lengths[index])
+        weights = windows.get(length)
+        if weights is None:
+            raise ValueError(f"no window for segment length L={length}.")
+        window = np.ascontiguousarray(weights, dtype=np.float64)
+        if window.shape != (length,):
+            raise ValueError(f"window length {window.shape[0]} != L {length}.")
+        s2 = float(np.dot(window, window))
+        starts = np.asarray(plan["D"][index], dtype=np.int64)
+        omega = 2.0 * np.pi * float(freqs[index]) / float(fs)
+        basis = bases.get(length)
+        if order in (1, 2) and basis is None:
+            basis = _build_Q(length, int(order))
+            bases[length] = basis
+        columns = np.empty((int(starts.shape[0]), n_chan), dtype=np.complex128)
+        for channel in range(n_chan):
+            coef, _ = segment_coefficients(
+                samples[channel],
+                None,
+                starts,
+                length,
+                window,
+                omega,
+                int(order),
+                basis,
+            )
+            columns[:, channel] = coef
+        out[index] = one_sided_outer(columns, float(fs), s2)
+    return out

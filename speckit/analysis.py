@@ -74,6 +74,8 @@ if TYPE_CHECKING:
     from matplotlib.figure import Figure
 
 from .core import _bin_stats, _build_Q, _overlap_dof, segment_coefficients
+from .matrix import pair_matrix as _pair_matrix
+from .matrix import spectral_matrix as _spectral_matrix
 
 
 class SpectrumAnalyzer:
@@ -112,8 +114,9 @@ class SpectrumAnalyzer:
         Parameters
         ----------
         data : array-like
-            Input time-series. A 1D array for auto-spectral analysis or a
-            2D (2xN or Nx2) array for cross-spectral analysis.
+            Input time-series. A 1D array for auto-spectral analysis, a
+            2D (2xN or Nx2) array for a cross-spectrum, or
+            ``(n_chan, n_time)`` for more than two channels.
         fs : float
             The sampling frequency of the data in Hz (must be > 0).
         olap : str or float, optional
@@ -168,7 +171,8 @@ class SpectrumAnalyzer:
         ------
         ValueError
             If ``fs`` is not a positive finite float, if ``order`` is not
-            -1, 0, 1, or 2, if ``data`` is not 1D or 2xN/Nx2, if ``missing``
+            -1, 0, 1, or 2, if ``data`` is not 1D, 2xN/Nx2, or
+            ``(n_chan, n_time)``, if ``missing``
             is not ``"raise"`` or ``"zero"``, or if ``missing="raise"`` and
             a sample is non-finite.
         """
@@ -213,6 +217,7 @@ class SpectrumAnalyzer:
             self._apply_missing_policy()
             self.x1 = self.data[0]
             self.x2 = self.data[1]
+            self.channels = self.data
             if self.verbose:
                 logging.info(f"Detected two-channel data with N={self.data.shape[1]}")
         elif x.ndim == 1:
@@ -220,12 +225,33 @@ class SpectrumAnalyzer:
             self.data = np.ascontiguousarray(x, dtype=np.float64)
             self._apply_missing_policy()
             self.x1 = self.data
+            self.channels = self.data.reshape(1, -1)
             if self.verbose:
                 logging.info(
                     f"Detected single-channel data with N={self.data.shape[0]}"
                 )
+        elif x.ndim == 2 and x.shape[0] > 2 and x.shape[1] > x.shape[0]:
+            self.iscsd = True
+            self.data = np.ascontiguousarray(x, dtype=np.float64)
+            self._apply_missing_policy()
+            self.x1 = self.data[0]
+            self.x2 = self.data[1]
+            self.channels = self.data
+            if self.verbose:
+                logging.info(
+                    "Detected %s-channel data with N=%s",
+                    self.data.shape[0],
+                    self.data.shape[1],
+                )
+        elif x.ndim == 2 and x.shape[0] > 2 and x.shape[1] > 2:
+            raise ValueError(
+                "For more than two channels, data must have shape (n_chan, n_time)."
+            )
         else:
-            raise ValueError("Input data must be a 1D array or a 2xN/Nx2 array.")
+            raise ValueError(
+                "Input data must be a 1D array, a 2xN/Nx2 array, "
+                "or (n_chan, n_time) for more than two channels."
+            )
 
         self.nx = int(len(self.x1))
         self.config["N"] = self.nx
@@ -805,6 +831,46 @@ class SpectrumAnalyzer:
 
         return SpectrumResult(single_bin_results, self.config, self.iscsd, self.fs)
 
+    def _window_powers(self, length: int) -> Tuple[np.ndarray, float, float]:
+        """Return ``(w, S1, S2)`` for the resolved window at length ``L``.
+
+        Kaiser windows use ``w(L + 1)[:-1]``, the same samples the bin
+        loop averages. ``S2`` is ``sum(w**2)``.
+
+        Parameters
+        ----------
+        length : int
+            Segment length ``L``.
+
+        Returns
+        -------
+        w : (L,) ndarray
+            Window samples.
+        S1, S2 : float
+            Sum of ``w``, and sum of ``w**2``.
+
+        Raises
+        ------
+        RuntimeError
+            If a Kaiser window has no alpha.
+        ValueError
+            If the window length is not ``L``.
+        """
+        win_func = self.config["win_func"]
+        alpha = self.config.get("alpha", None)
+        if win_func in (np_kaiser, sp_kaiser):
+            if alpha is None:
+                raise RuntimeError("Kaiser window selected but 'alpha' is not set.")
+            samples = win_func(length + 1, alpha * np.pi)[:-1]
+        else:
+            samples = win_func(length)
+        window = np.ascontiguousarray(samples, dtype=np.float64)
+        if window.shape[0] != length:
+            raise ValueError(f"Window length {window.shape[0]} != L {length}.")
+        s1 = float(np.sum(window))
+        s2 = float(np.sum(window * window))
+        return window, s1, s2
+
     def compute(self) -> "SpectrumResult":
         """
         Executes the spectral analysis and returns a SpectrumResult object.
@@ -854,6 +920,20 @@ class SpectrumAnalyzer:
                 tms[int(i)] = tm
                 nus[int(i)] = nu
 
+        n_chan = int(self.channels.shape[0])
+        if n_chan == 1:
+            matrix = _pair_matrix(XX, S2, float(self.fs))
+        elif n_chan == 2:
+            matrix = _pair_matrix(XX, S2, float(self.fs), yy=YY, xy=XY)
+        else:
+            order = int(self.config["order"])
+            windows: Dict[int, np.ndarray] = {}
+            for length in np.unique(np.asarray(plan["L"], dtype=np.int64)):
+                weights, _s1, _s2 = self._window_powers(int(length))
+                windows[int(length)] = weights
+            matrix = _spectral_matrix(
+                self.channels, float(self.fs), plan, windows, order=order
+            )
         final_results = {
             **plan,
             "XX": XX,
@@ -864,6 +944,7 @@ class SpectrumAnalyzer:
             "M2": M2,
             "nu": nus,
             "compute_t": tms,
+            "spectral_matrix": matrix,
         }
         return SpectrumResult(final_results, self.config, self.iscsd, self.fs)
 
@@ -908,8 +989,6 @@ class SpectrumAnalyzer:
         x1 = np.ascontiguousarray(self.x1, dtype=np.float64)
         x2 = np.ascontiguousarray(self.x2, dtype=np.float64) if self.iscsd else None
 
-        win_func = self.config["win_func"]
-        alpha = self.config.get("alpha", None)
         order = int(self.config["order"])
         fs = float(self.fs)
         N = int(self.nx)
@@ -920,18 +999,7 @@ class SpectrumAnalyzer:
             """Return (w, S1, S2) for given L with current window config."""
             if L in window_cache:
                 return window_cache[L]
-            if win_func in (np_kaiser, sp_kaiser):
-                if alpha is None:
-                    raise RuntimeError("Kaiser window selected but 'alpha' is not set.")
-                w = win_func(L + 1, alpha * np.pi)[:-1]
-            else:
-                w = win_func(L)
-            w = np.ascontiguousarray(w, dtype=np.float64)
-            if w.shape[0] != L:
-                raise ValueError(f"Window length {w.shape[0]} != L {L}.")
-            S1 = float(np.sum(w))
-            S2 = float(np.sum(w * w))
-            window_cache[L] = (w, S1, S2)
+            window_cache[L] = self._window_powers(L)
             return window_cache[L]
 
         for i in f_indices:
@@ -1055,6 +1123,12 @@ class SpectrumResult:
         self._Yseg = (
             None if yseg is None else np.ascontiguousarray(yseg, dtype=np.complex128)
         )
+        matrix = self._data.pop("spectral_matrix", None)
+        self._spectral_matrix = (
+            None
+            if matrix is None
+            else np.ascontiguousarray(matrix, dtype=np.complex128)
+        )
 
         # ---- Normalize shapes/dtypes (robustness) ---------------------------
         # Convert list-valued entries to arrays (preserve ragged D as object)
@@ -1157,6 +1231,24 @@ class SpectrumResult:
             Complex coefficients, one per segment.
         """
         return self._Yseg
+
+    @property
+    def spectral_matrix(self) -> Optional[np.ndarray]:
+        """One-sided spectral matrix, shape ``(nf, n_chan, n_chan)``.
+
+        Entry ``[j, a, b]`` is ``2 * mean(z_a * conj(z_b)) / (fs * S2)``
+        at frequency ``j``. ``z_a`` is the direct coefficient of channel
+        ``a``. ``[j, 0, 0]`` is ``Gxx`` of channel 0. ``[j, 0, 1]`` is
+        ``Gxy`` with ``Pxy = X * conj(Y)``. The attribute ``G`` is
+        unchanged.
+
+        Returns
+        -------
+        (nf, n_chan, n_chan) ndarray or None
+            Complex one-sided matrix. None when the result was built
+            without one.
+        """
+        return self._spectral_matrix
 
     def __getattr__(self, name: str) -> np.ndarray | None:
         """Lazy computation and caching of spectral properties.
@@ -1649,7 +1741,7 @@ class SpectrumResult:
                 continue
             if callable(val):
                 continue
-            if isinstance(val, np.ndarray) and val.shape[:1] == (n,):
+            if isinstance(val, np.ndarray) and val.ndim == 1 and val.shape == (n,):
                 df_dict[attr] = val
 
         try:
@@ -1844,8 +1936,8 @@ def lpsd(data: ArrayLike, fs: float, **kwargs: Any) -> SpectrumResult:
     Parameters
     ----------
     data : array-like
-        Input series. 1D for an auto-spectrum, or 2xN or Nx2 for a
-        cross-spectrum.
+        Input series. 1D for an auto-spectrum, 2xN or Nx2 for a
+        cross-spectrum, or ``(n_chan, n_time)`` for more than two channels.
     fs : float
         Sampling frequency in Hz.
     **kwargs
@@ -1872,8 +1964,9 @@ def compute_spectrum(data: ArrayLike, fs: float, **kwargs: Any) -> SpectrumResul
     Parameters
     ----------
     data : array-like
-        Input time-series. A 1D array for auto-spectral analysis or a
-        2D (2xN or Nx2) array for cross-spectral analysis.
+        Input time-series. A 1D array for auto-spectral analysis, a
+        2D (2xN or Nx2) array for a cross-spectrum, or
+        ``(n_chan, n_time)`` for more than two channels.
     fs : float
         The sampling frequency of the data in Hz.
     **kwargs :

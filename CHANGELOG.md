@@ -48,6 +48,13 @@ and gets at least a minor version bump.
   is `5.53e-7`, below the WOSA error `5.80e-5`. `compute_spectrum` is
   still the Hann WOSA mean. See
   `docs/handoffs/20261211c_robust-replicates.md`.
+- `SpectrumResult.spectral_matrix` is the one-sided matrix
+  `2 * mean(z_a * conj(z_b)) / (fs * S2)`, shape
+  `(nf, n_chan, n_chan)`. One channel stores that call's `Gxx`. Two
+  channels store that call's `Gxy` at `[j, 0, 1]`. More than two
+  channels are passed as `(n_chan, n_time)` and share one plan.
+  `G` is unchanged. See
+  `docs/handoffs/20261211d_shared-spectral-matrix.md`.
 
 ## 1.0.3 — 2026-10-24
 
