@@ -226,6 +226,17 @@ coherence is `0.00497008`, below the raw-inverse mean `0.0350436`.
 `partial_coherence` does not call `shrunk_matrix`. The checks are in
 `docs/handoffs/20261211i_partial-coherence.md`.
 
+On the GRACE Follow-On LRI record `notebooks/data.mat`, array
+`RawPhase[:, 0]`, `N = 8273972` and `fs = 9.664`. The median one-sided
+ASD on 1–3 Hz, 119 bins, is `0.166543` for the rectangular window,
+`1.81131e-05` for Hann, `1.99795e-10` for the default Kaiser window,
+and `1.78007e-10` for `HFT248D`. The rectangular median is `9.356e8`
+times the `HFT248D` median, and the Hann median is `101755` times it.
+Kaiser and `HFT248D` differ by a factor of `1.1224`. The rectangular
+and Hann floors in that band are leakage above the shared
+low-sidelobe level. The default window stays Kaiser. The comparison
+is in `docs/handoffs/20261211l_grace-lri-floor.md`.
+
 ## Plan, hash, and one bin's response
 
 `SpectrumAnalyzer.plan()` still returns the scheduler dict. `spectral_plan()`
@@ -343,6 +354,11 @@ spectra, DC, and Nyquist are outside that claim.
 - `tests/integration/test_residual_interval.py` recomputes the 60-seed
   residual coverages. None of the `nu`, `2(K - q)`, and `nu - 2q`
   chi-square intervals is separated on rows 2, 12, and 40.
+- `tests/integration/test_grace_lri_floor.py` scores
+  `notebooks/data.mat` on 1–3 Hz. The rectangular and Hann medians
+  exceed the `HFT248D` median by more than 10, and Kaiser agrees with
+  `HFT248D` within a factor of 2. The test skips when that file is
+  absent.
 - `tests/unit/test_shrinkage.py` checks the scaled identity and the
   rank-1 closed form. `tests/integration/test_shrinkage.py` checks that
   three copies of one series become acceptable to `whitening_matrix`.
