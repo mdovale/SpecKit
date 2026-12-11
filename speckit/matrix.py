@@ -59,6 +59,11 @@ comparison is in ``docs/handoffs/20261211d_shared-spectral-matrix.md``.
 the last channel after the linear prediction from the earlier channels
 is removed. On two channels it is ``GyyRx``. The checks are in
 ``docs/handoffs/20261211e_miso-residual.md``.
+
+``whitening_matrix`` is the Hermitian positive-definite inverse square
+root of the same matrix. On a row it accepts, ``W @ G @ W`` is the
+identity. The checks are in
+``docs/handoffs/20261211f_matrix-whitening.md``.
 """
 
 from __future__ import annotations
@@ -355,4 +360,81 @@ def residual_spectrum(matrix: np.ndarray, counts: np.ndarray) -> np.ndarray:
             inputs, cross
         )
         out[index] = max(float(np.real(complement)), 0.0)
+    return out
+
+
+def whitening_matrix(matrix: np.ndarray, counts: np.ndarray) -> np.ndarray:
+    """Hermitian inverse square root of a one-sided spectral matrix.
+
+    At frequency ``j`` let the columns of ``U`` be the orthonormal
+    eigenvectors of ``G[j]`` from ``numpy.linalg.eigh``, and let
+    ``lambda_i`` be the matching eigenvalues. The whitening matrix is
+
+        W = U @ diag(1 / sqrt(lambda_i)) @ U.H
+
+    ``W`` is Hermitian and positive definite, and ``W @ G @ W`` is the
+    identity. That identity is dimensionless. It is not the one-sided
+    white level ``2 / fs``. The Cholesky factor is a different square
+    root and is not used.
+
+    Parameters
+    ----------
+    matrix : (nf, n_chan, n_chan) ndarray
+        One-sided spectral matrix, as stored on
+        ``SpectrumResult.spectral_matrix``.
+    counts : (nf,) ndarray
+        Segment count ``K`` on each row of the plan that produced
+        ``matrix``, as stored on ``SpectrumResult.K``.
+
+    Returns
+    -------
+    (nf, n_chan, n_chan) ndarray
+        ``W[j]`` on rows with ``K >= n_chan`` that pass the eigenvalue
+        test. A mean of ``K`` outer products has rank at most ``K``, so
+        rows with ``K < n_chan`` are NaN matrices of shape
+        ``(n_chan, n_chan)``.
+
+    Raises
+    ------
+    ValueError
+        If ``matrix`` is not ``(nf, n_chan, n_chan)`` with
+        ``n_chan >= 1``, if ``counts`` is not ``(nf,)`` with every entry
+        at least 1, or if a row with ``K >= n_chan`` is singular. The
+        row is singular when ``trace <= 0`` or
+        ``lambda_min < sqrt(eps) * trace``. ``lambda_min`` is the
+        smallest eigenvalue of ``G[j]``, ``trace`` is the real part of
+        ``trace(G[j])``, and ``eps`` is the float64 unit roundoff. That
+        row is not replaced with a pseudoinverse.
+    """
+    blocks = np.asarray(matrix, dtype=np.complex128)
+    if blocks.ndim != 3 or blocks.shape[1] != blocks.shape[2] or blocks.shape[1] < 1:
+        raise ValueError("matrix must have shape (nf, n_chan, n_chan), n_chan >= 1.")
+    segments = np.asarray(counts)
+    if segments.shape != (int(blocks.shape[0]),):
+        raise ValueError(
+            f"counts must have shape ({blocks.shape[0]},), got {segments.shape}."
+        )
+    if np.any(segments < 1):
+        raise ValueError("every segment count must be at least 1.")
+    n_chan = int(blocks.shape[1])
+    cutoff = float(np.sqrt(np.finfo(np.float64).eps))
+    out = np.full(blocks.shape, np.nan, dtype=np.complex128)
+    for index in range(int(blocks.shape[0])):
+        if int(segments[index]) < n_chan:
+            continue
+        gram = blocks[index]
+        trace = float(np.real(np.trace(gram)))
+        if not trace > 0.0:
+            raise ValueError(
+                f"spectral matrix at row {index} has trace {trace!r} <= 0."
+            )
+        eigenvalues, vectors = np.linalg.eigh(gram)
+        ratio = float(eigenvalues[0]) / trace
+        if ratio < cutoff:
+            raise ValueError(
+                f"spectral matrix at row {index} is singular: "
+                f"lambda_min / trace = {ratio:.3e} < sqrt(eps) = {cutoff:.3e}."
+            )
+        scales = 1.0 / np.sqrt(eigenvalues)
+        out[index] = (vectors * scales) @ vectors.conj().T
     return out

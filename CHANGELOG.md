@@ -64,6 +64,16 @@ and gets at least a minor version bump.
   series it agrees with `MISO_numeric_optimal_spectral_analysis` to
   `1.23e-13` relative. `speckit/systems.py` is unchanged. See
   `docs/handoffs/20261211e_miso-residual.md`.
+- `whitening_matrix(spectral_matrix, K)` is the Hermitian
+  positive-definite inverse square root of the one-sided spectral
+  matrix, from `numpy.linalg.eigh`. On a row it accepts,
+  `W @ G @ W` is the identity. That identity is dimensionless. It is
+  not the one-sided level `2 / fs`. Rows with `K < n_chan` are NaN.
+  A later row with `lambda_min < sqrt(eps) * trace` raises
+  `ValueError`, with no pseudoinverse. On the seeded three-channel
+  series the largest absolute entry of `W @ G @ W - I` is
+  `2.443e-15`. `compute_spectrum` does not apply `W` to the series.
+  See `docs/handoffs/20261211f_matrix-whitening.md`.
 
 ## 1.0.3 — 2026-10-24
 
