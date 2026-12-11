@@ -55,6 +55,15 @@ and gets at least a minor version bump.
   channels are passed as `(n_chan, n_time)` and share one plan.
   `G` is unchanged. See
   `docs/handoffs/20261211d_shared-spectral-matrix.md`.
+- `residual_spectrum(spectral_matrix, K)` is the one-sided spectrum of
+  the last channel after the linear prediction from the earlier channels
+  is removed. It returns `max(real(d - conj(c) @ solve(A, c)), 0)` at each
+  frequency. On two channels it is `GyyRx` to within `24 * eps * Gyy`.
+  Rows with `K` at most the input count are NaN. A singular input block
+  raises `ValueError`, with no pseudoinverse. On the seeded two-input
+  series it agrees with `MISO_numeric_optimal_spectral_analysis` to
+  `1.23e-13` relative. `speckit/systems.py` is unchanged. See
+  `docs/handoffs/20261211e_miso-residual.md`.
 
 ## 1.0.3 — 2026-10-24
 

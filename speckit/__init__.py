@@ -53,5 +53,5 @@ from .debias import DebiasFit, fit_band
 from .plan import SpectralPlan
 from .plotting import default_rc
 from .response import BinResponse
-from .matrix import spectral_matrix
+from .matrix import residual_spectrum, spectral_matrix
 from .robust import RobustBand, robust_band, robust_level

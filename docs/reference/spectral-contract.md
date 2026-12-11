@@ -147,6 +147,19 @@ share one plan. Their matrix is the mean of the
 matrix. The attribute `G` is still `Gxx` or `None`. The comparison is in
 `docs/handoffs/20261211d_shared-spectral-matrix.md`.
 
+`GyyRx` is still the two-channel residual, `max(1 - coh, 0) * Gyy`.
+`residual_spectrum(spectral_matrix, K)` removes the linear prediction of
+the last channel from the earlier channels. At each frequency it returns
+the Schur complement `d - conj(c) @ solve(A, c)`, floored at 0. `A` is the
+input block, `c` is the input-to-output column, and `d` is the output
+auto-spectrum. On two channels that complement is `Gyy - |Gxy|**2 / Gxx`.
+It agrees with `GyyRx` to within `24 * eps * Gyy` on the lock, where
+`eps` is the float64 unit roundoff. Rows with `K` at most the input count
+are NaN, because a mean of `K` outer products has rank at most `K`. A
+singular input block on another row raises `ValueError` and is not
+replaced with a pseudoinverse. The checks are in
+`docs/handoffs/20261211e_miso-residual.md`.
+
 ## Plan, hash, and one bin's response
 
 `SpectrumAnalyzer.plan()` still returns the scheduler dict. `spectral_plan()`
@@ -246,6 +259,11 @@ spectra, DC, and Nyquist are outside that claim.
   series give a rank-1 matrix. `tests/integration/test_spectral_matrix.py`
   checks the 1.0.3 `Gxx` and `Gxy` hashes and the third channel against
   `segment_coefficients`.
+- `tests/unit/test_residual.py` checks the residual against `GyyRx` on the
+  lock pair and the refusal of three copies of one series.
+  `tests/integration/test_miso_residual.py` checks an exact linear
+  dependence and prints the difference from
+  `MISO_numeric_optimal_spectral_analysis`.
 
 ## Key files
 
@@ -258,7 +276,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/debias.py` — `fit_band`
 - `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays Hann WOSA
 - `speckit/robust.py` — median of Hann group means; the public spectrum stays the Hann WOSA mean
-- `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra
+- `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),
   [bin-statistics.md](bin-statistics.md),

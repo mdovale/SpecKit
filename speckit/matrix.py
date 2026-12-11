@@ -54,6 +54,11 @@ matrix is
 with ``S2 = sum(w**2)``. The factor 2 is the factor ``Gxx`` uses,
 including at DC and Nyquist. ``G[j, b, a] = conj(G[j, a, b])``. The
 comparison is in ``docs/handoffs/20261211d_shared-spectral-matrix.md``.
+
+``residual_spectrum`` reduces that matrix to the one-sided spectrum of
+the last channel after the linear prediction from the earlier channels
+is removed. On two channels it is ``GyyRx``. The checks are in
+``docs/handoffs/20261211e_miso-residual.md``.
 """
 
 from __future__ import annotations
@@ -271,4 +276,83 @@ def spectral_matrix(
             )
             columns[:, channel] = coef
         out[index] = one_sided_outer(columns, float(fs), s2)
+    return out
+
+
+def residual_spectrum(matrix: np.ndarray, counts: np.ndarray) -> np.ndarray:
+    """One-sided residual of the last channel after the earlier channels.
+
+    Channels ``0`` through ``q - 1`` are the inputs and channel ``q`` is
+    the output, with ``n_chan = q + 1``. At frequency ``j`` let
+    ``A = G[j, :q, :q]``, ``c = G[j, :q, q]``, and ``d = G[j, q, q]``.
+    The residual is the Schur complement of the input block,
+
+        max(real(d - conj(c) @ solve(A, c)), 0)
+
+    with ``solve`` the linear solve ``numpy.linalg.solve``. The floor at 0
+    is the floor ``GyyRx`` applies to ``1 - coh``. On two channels the
+    complement is ``Gyy - |Gxy|**2 / Gxx``, so the result is ``GyyRx``.
+    ``G`` follows ``Pxy = X * conj(Y)`` and is one-sided, so the residual
+    is a one-sided spectral density.
+
+    Parameters
+    ----------
+    matrix : (nf, n_chan, n_chan) ndarray
+        One-sided spectral matrix, as stored on
+        ``SpectrumResult.spectral_matrix``. ``n_chan`` must be at least 2.
+    counts : (nf,) ndarray
+        Segment count ``K`` on each row of the plan that produced
+        ``matrix``, as stored on ``SpectrumResult.K``.
+
+    Returns
+    -------
+    (nf,) ndarray
+        One-sided residual spectrum of channel ``q``. Rows with
+        ``K <= q`` are NaN. A mean of ``K`` outer products has rank at
+        most ``K``, so on those rows the inputs predict the output
+        exactly and no residual is left to estimate.
+
+    Raises
+    ------
+    ValueError
+        If ``matrix`` is not ``(nf, n_chan, n_chan)`` with ``n_chan >= 2``,
+        if ``counts`` is not ``(nf,)`` with every entry at least 1, or if a
+        row with ``K > q`` has a singular input block. The block is
+        singular when ``trace <= 0`` or
+        ``lambda_min < sqrt(eps) * trace``. ``lambda_min`` is the smallest
+        eigenvalue of ``A``, ``trace`` is the real part of ``trace(A)``,
+        and ``eps`` is the float64 unit roundoff. That block is not
+        replaced with a pseudoinverse.
+    """
+    blocks = np.asarray(matrix, dtype=np.complex128)
+    if blocks.ndim != 3 or blocks.shape[1] != blocks.shape[2] or blocks.shape[1] < 2:
+        raise ValueError("matrix must have shape (nf, n_chan, n_chan), n_chan >= 2.")
+    segments = np.asarray(counts)
+    if segments.shape != (int(blocks.shape[0]),):
+        raise ValueError(
+            f"counts must have shape ({blocks.shape[0]},), got {segments.shape}."
+        )
+    if np.any(segments < 1):
+        raise ValueError("every segment count must be at least 1.")
+    q = int(blocks.shape[1]) - 1
+    cutoff = float(np.sqrt(np.finfo(np.float64).eps))
+    out = np.full(int(blocks.shape[0]), np.nan, dtype=np.float64)
+    for index in range(int(blocks.shape[0])):
+        if int(segments[index]) <= q:
+            continue
+        inputs = blocks[index, :q, :q]
+        cross = blocks[index, :q, q]
+        trace = float(np.real(np.trace(inputs)))
+        if not trace > 0.0:
+            raise ValueError(f"input block at row {index} has trace {trace!r} <= 0.")
+        ratio = float(np.linalg.eigvalsh(inputs)[0]) / trace
+        if ratio < cutoff:
+            raise ValueError(
+                f"input block at row {index} is singular: lambda_min / trace = "
+                f"{ratio:.3e} < sqrt(eps) = {cutoff:.3e}."
+            )
+        complement = blocks[index, q, q] - np.conj(cross) @ np.linalg.solve(
+            inputs, cross
+        )
+        out[index] = max(float(np.real(complement)), 0.0)
     return out

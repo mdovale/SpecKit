@@ -258,6 +258,7 @@ array with `n_chan > 2` is `(n_chan, n_time)` only.
 4. The next design note, after this one is recorded, is a later
    Phase 3 subject: whitening or a MISO residual as a reduction of
    this matrix. Keep `vectorized_ltf_plan` as it is in that note.
+   That note is `docs/handoffs/20261211e_miso-residual.md`.
 
 ## Files touched
 
