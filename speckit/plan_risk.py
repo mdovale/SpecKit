@@ -38,8 +38,10 @@
 
 ``import speckit`` does not export this module, and ``SpectrumAnalyzer``
 does not offer it as a scheduler. The default plan is still
-``vectorized_ltf_plan``. The formulas below are for ``order=-1``: each
-segment is multiplied by the window, and no polynomial is removed.
+``vectorized_ltf_plan``. The predicted mean, the row risk, the band score,
+and the tone leakage are implemented for ``order=-1`` (the window only)
+and ``order=0`` (the segment mean is removed, then the window is
+applied). The constant-length searches are implemented for ``order=-1``.
 
 ``G`` is the one-sided spectrum, the same kind ``compute_spectrum``
 returns. For a bin of length ``L`` tuned to frequency ``f``, let
@@ -50,15 +52,28 @@ complex tone at ``f_k``, the same number as ``BinResponse.coefficient``.
 
     predicted_mean = sum_k |H(f_k)|**2 * G(|f_k|) / (L * S2)
 
-A flat ``G`` comes back equal to ``G``. The sum of ``|H|**2`` equals
-``L * S2``, which is Parseval's relation for the windowed tone, so the
-formula has no extra factor of 2. The variance and the risk are
+At ``order=-1`` a flat ``G`` comes back equal to ``G``. The sum of
+``|H|**2`` equals ``L * S2``, which is Parseval's relation for the
+windowed tone, so the formula has no extra factor of 2.
+
+At ``order=0``, ``H`` is the DFT of the analysis tap ``a`` from
+``BinResponse``: the windowed tone with the segment mean removed. The sum
+of ``|H|**2`` is ``L * sum(|a|**2)``, so a flat ``G`` comes back as
+``G * sum(|a|**2) / S2``. The divisor stays ``S2``, because ``Gxx``
+divides by ``S2``. When the window's main lobe around the bin does not
+reach 0 Hz, that ratio is 1 to roundoff. When it does, the ratio is below
+1, and that lower level is the mean ``compute_spectrum`` returns at
+``order=0``: removing the mean also removes that part of the noise.
+
+The variance and the risk are
 
     predicted_var = 2 * predicted_mean**2 / nu
     risk = (predicted_mean - G(f))**2 + predicted_var
 
 ``nu`` is the degrees of freedom from ``_overlap_dof`` and the real
-segment start times. The first term is the squared bias. The second is
+segment start times. It uses the raw window at both orders, so the
+detrend enters the mean and not the variance. The first term is the
+squared bias. The second is
 the variance. The cost of a bin is ``(number of segments) * L``. Two
 plans are compared when their total costs differ by at most 5%. The
 time the calculation takes is separate from the risk.
@@ -80,6 +95,7 @@ Spectrum = Callable[[np.ndarray], np.ndarray]
 WindowFn = Callable[[int], np.ndarray]
 
 COST_FRACTION = 0.05
+SCORED_ORDERS = (-1, 0)
 
 
 @dataclass(frozen=True)
@@ -119,10 +135,11 @@ class BandScore:
     risks: np.ndarray
 
 
-def _require_order(order: int) -> None:
-    if int(order) != -1:
+def _require_order(order: int, allowed: Tuple[int, ...] = (-1,)) -> None:
+    if int(order) not in allowed:
+        names = ", ".join(f"order={value}" for value in allowed)
         raise ValueError(
-            f"Predicted risk is implemented for order=-1. Got order={order!r}."
+            f"Predicted risk is implemented for {names}. Got order={order!r}."
         )
 
 
@@ -222,13 +239,19 @@ def band_frequencies(f_min: float, f_max: float, resolution: float) -> np.ndarra
     return freqs[freqs <= f_max + 1e-9 * resolution]
 
 
-def kernel_power(window: np.ndarray, fs: float, freqs: np.ndarray) -> np.ndarray:
+def kernel_power(
+    window: np.ndarray,
+    fs: float,
+    freqs: np.ndarray,
+    order: int = -1,
+) -> np.ndarray:
     """How strongly one bin hears each DFT frequency.
 
     For every analysis frequency the result is ``|H(f_k)|**2``, with
-    ``f_k = k * fs / L``. ``H`` matches ``BinResponse.coefficient`` at
-    ``order=-1``. A negative frequency is stored in the upper half of
-    the FFT.
+    ``f_k = k * fs / L``. ``H`` matches ``BinResponse.coefficient`` at the
+    same ``order``. A negative frequency is stored in the upper half of
+    the FFT. At ``order=0`` each row is the FFT of the ``BinResponse``
+    analysis tap, the windowed tone after the mean is removed.
 
     Parameters
     ----------
@@ -238,21 +261,35 @@ def kernel_power(window: np.ndarray, fs: float, freqs: np.ndarray) -> np.ndarray
         Sampling frequency in Hz.
     freqs : (J,) ndarray
         Analysis frequencies in Hz.
+    order : int, optional
+        Detrend order, ``-1`` (window only) or ``0`` (mean removal).
+        Defaults to -1.
 
     Returns
     -------
     (J, L) ndarray
         ``|H(ν_k)|**2`` for each analysis frequency.
+
+    Raises
+    ------
+    ValueError
+        If ``order`` is not ``-1`` or ``0``, or ``fs`` is not positive.
     """
+    _require_order(order, SCORED_ORDERS)
     samples = _as_window(window)
     fs = float(fs)
     if not np.isfinite(fs) or fs <= 0.0:
         raise ValueError(f"fs must be a positive finite float, got {fs!r}.")
     freqs = np.asarray(freqs, dtype=np.float64).reshape(-1)
     length = int(samples.shape[0])
-    n = np.arange(length, dtype=np.float64)
     idx = np.mod(-np.arange(length), length)
     power = np.empty((freqs.size, length), dtype=np.float64)
+    if int(order) == 0:
+        for row, freq in enumerate(freqs.tolist()):
+            tap = BinResponse(samples, fs, freq, order=0)._tap
+            power[row] = np.abs(np.fft.fft(tap)[idx]) ** 2
+        return power
+    n = np.arange(length, dtype=np.float64)
     chunk = max(1, 2_000_000 // length)
     scale = 2.0 * np.pi / fs
     for start in range(0, freqs.size, chunk):
@@ -279,13 +316,16 @@ def predicted_means(
     """Expected one-sided spectrum at each analysis frequency.
 
     Each value is ``sum |H|**2 * G / (L * S2)`` over the DFT frequencies.
-    A flat true spectrum comes back unchanged, because ``sum |H|**2``
-    equals ``L * S2``.
+    At ``order=-1`` a flat true spectrum comes back unchanged, because
+    ``sum |H|**2`` equals ``L * S2``. At ``order=0`` it comes back as
+    ``G * sum(|a|**2) / S2``, with ``a`` the ``BinResponse`` analysis tap.
+    That ratio is 1 to roundoff unless the window's main lobe around the
+    bin reaches 0 Hz.
 
     Parameters
     ----------
     window : (L,) ndarray
-        Window samples. The comparison cases use a Hann window.
+        Window samples. The frozen comparison cases use a Hann window.
     fs : float
         Sampling frequency in Hz.
     freqs : (J,) ndarray
@@ -293,7 +333,8 @@ def predicted_means(
     spectrum : callable
         True one-sided spectrum ``G(f)`` at a vector of frequencies in Hz.
     order : int, optional
-        Detrend order. Only ``-1`` (window only, no polynomial) is available.
+        Detrend order, ``-1`` (window only) or ``0`` (mean removal).
+        Defaults to -1.
 
     Returns
     -------
@@ -303,14 +344,15 @@ def predicted_means(
     Raises
     ------
     ValueError
-        If ``order`` is not ``-1``, or ``spectrum`` returns the wrong shape.
+        If ``order`` is not ``-1`` or ``0``, or ``spectrum`` returns the
+        wrong shape.
     """
-    _require_order(order)
+    _require_order(order, SCORED_ORDERS)
     samples = _as_window(window)
     freqs = np.asarray(freqs, dtype=np.float64).reshape(-1)
     length = int(samples.shape[0])
     s2 = float(np.dot(samples, samples))
-    power = kernel_power(samples, fs, freqs)
+    power = kernel_power(samples, fs, freqs, order=order)
     g = _spectrum_at(spectrum, _grid_abs_freq(float(fs), length))
     return (power @ g) / (length * s2)
 
@@ -341,7 +383,8 @@ def row_risk(
     spectrum : callable
         True one-sided spectrum ``G(f)``.
     order : int, optional
-        Only ``-1`` (window only, no polynomial) is available.
+        Detrend order, ``-1`` (window only) or ``0`` (mean removal).
+        Defaults to -1. ``nu`` uses the raw window at both orders.
 
     Returns
     -------
@@ -349,10 +392,10 @@ def row_risk(
         ``var`` is ``2 * mean**2 / nu``. ``risk`` is
         ``(mean - G(f))**2 + var``.
     """
-    _require_order(order)
+    _require_order(order, SCORED_ORDERS)
     samples = _as_window(window)
     freq_arr = np.asarray([float(freq)], dtype=np.float64)
-    mean = float(predicted_means(samples, fs, freq_arr, spectrum, order=-1)[0])
+    mean = float(predicted_means(samples, fs, freq_arr, spectrum, order=order)[0])
     nu = float(_overlap_dof(samples, np.asarray(starts, dtype=np.int64)))
     if not np.isfinite(nu) or nu <= 0.0:
         raise ValueError(f"nu must be positive, got {nu!r}.")
@@ -396,8 +439,11 @@ def score_band(
         Inclusive band in Hz.
     window_fn : callable, optional
         Maps a segment length to window samples. Defaults to ``numpy.hanning``.
+        To score the analyzer's Kaiser default, pass the samples
+        ``SpectrumAnalyzer`` builds for that length.
     order : int, optional
-        Only ``-1`` (window only, no polynomial) is available.
+        Detrend order, ``-1`` (window only) or ``0`` (mean removal).
+        Defaults to -1.
 
     Returns
     -------
@@ -407,9 +453,10 @@ def score_band(
     Raises
     ------
     ValueError
-        If the band contains no plan frequency.
+        If the band contains no plan frequency, or ``order`` is not ``-1``
+        or ``0``.
     """
-    _require_order(order)
+    _require_order(order, SCORED_ORDERS)
     if window_fn is None:
         window_fn = np.hanning
     freqs = np.asarray(plan["f"], dtype=np.float64)
@@ -429,7 +476,7 @@ def score_band(
             windows[length] = window
         starts = np.asarray(plan["D"][index], dtype=np.int64)
         risks[row] = row_risk(
-            window, fs, float(freqs[index]), starts, spectrum, order=-1
+            window, fs, float(freqs[index]), starts, spectrum, order=order
         ).risk
         kept_f[row] = float(freqs[index])
         samples += int(starts.size) * length
@@ -831,7 +878,9 @@ def leaked_density(
 
         G = 2 * |X|**2 / (fs * S2)
 
-    ``X`` is the cosine's Fourier coefficient at ``order=-1``.
+    ``X`` is the cosine's Fourier coefficient from ``BinResponse`` after
+    the detrend of this ``order`` and the window. ``S2`` is the raw
+    window's ``sum(w**2)`` at both orders.
 
     Parameters
     ----------
@@ -846,7 +895,8 @@ def leaked_density(
     amplitude : float, optional
         Cosine amplitude. Defaults to 1.
     order : int, optional
-        Only ``-1`` (window only, no polynomial) is available.
+        Detrend order, ``-1`` (window only) or ``0`` (mean removal).
+        Defaults to -1.
 
     Returns
     -------
@@ -854,9 +904,9 @@ def leaked_density(
         Leaked one-sided level. In a quiet bin the true level is 0, so
         the square of this value is the bias part of the risk.
     """
-    _require_order(order)
+    _require_order(order, SCORED_ORDERS)
     samples = _as_window(window)
-    response = BinResponse(samples, fs, float(neighbor_freq), order=-1)
+    response = BinResponse(samples, fs, float(neighbor_freq), order=int(order))
     coef = response.cosine_coefficient(float(tone_freq), amplitude)
     return 2.0 * abs(coef) ** 2 / (float(fs) * response.S2)
 

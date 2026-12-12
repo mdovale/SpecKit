@@ -122,14 +122,38 @@ same `L` on every bin. The measured differences are in
 [frequency-scheduling.md](frequency-scheduling.md).
 
 `vectorized_ltf_plan` remains the rule of thumb described above.
-`speckit/plan_risk.py` is a separate check for `order=-1`. It predicts
-each bin from the DFT of the window and from the overlap degrees of
-freedom, then tries one Hann length whose sample count stays within 5%
-of the default plan. `SpectrumAnalyzer` keeps `vectorized_ltf_plan`. On
-the 2–8 Hz pink example the single length has the higher average risk.
-The numbers are in `docs/handoffs/20261025_response-scheduler.md`. The
-default plan itself has not been scored on that loss. That score is
-specified in `docs/handoffs/20261212b_default-plan-risk.md`.
+`speckit/plan_risk.py` is a separate check. It predicts each bin's mean
+from the DFT of the analysis tap, at `order=-1` or `order=0`, and its
+variance from the overlap degrees of freedom of the raw window. The
+search then tries one Hann length, at `order=-1`, whose sample count
+stays within 5% of a Hann plan with overlap 0.5, `Jdes = 48`, and
+`Kdes = 40`. `SpectrumAnalyzer` keeps `vectorized_ltf_plan`. On the
+2–8 Hz pink example the single length has the higher average risk.
+The numbers are in `docs/handoffs/20261025_response-scheduler.md`.
+
+The plan users get has also been scored on that loss. It uses the Kaiser
+window (`psll = 200`), `order=0`, overlap 0.7658, `Jdes = 500`, and
+`Kdes = 100`. On the 8–64 Hz white band (`fs = 256`, `N = 256 * 200`)
+the mean risk is `2.057e-7` over 102 rows at 22088401 segment-samples.
+The frozen Hann plan has `3.501e-8` at 921067. On the 2–8 Hz pink band
+(`fs = 256`, `N = 2**16`) the mean risk is `4.195e-3` over 60 rows at
+16259307 segment-samples, against the Hann `1.292e-3` at 784599. Almost
+all of the default-plan pink risk is variance: the squared bias is
+`2.7e-7`, and `nu` runs from 118 to 321. For the half-bin cosine near
+8 Hz (`fs = 64`, `N = 64 * 32`), the bin has `L = 221`, and the squared
+leaked level in the next bin is `0.298` at 15912 segment-samples. The
+Hann value is `1.79e-2` at 8136. That cosine sits inside the Kaiser
+main lobe. The two plans touch very different sample counts, so these
+pairs are not cost-matched comparisons. No search was run against the
+default plan, and no scheduler name was added.
+
+On every white and pink row the bin is at least 31 bins from 0 Hz. There a flat
+`G` returns `G` at `order=0` to `1e-12`. Within about 8 bins of 0 Hz the
+Kaiser main lobe reaches 0 Hz, and removing the segment mean also
+removes part of the noise. A flat `G` then returns
+`G * sum(|a|**2) / S2`, with `a` the analysis tap of `BinResponse`. That
+is the level `Gxx` has on white noise at `order=0`. It is not rescaled.
+The record is `docs/handoffs/20261212b_default-plan-risk.md`.
 
 `compute_spectrum` is still that WOSA mean, with a Kaiser window
 (`psll = 200`) by default. The comparisons in the next three paragraphs
@@ -425,9 +449,13 @@ spectra, DC, and Nyquist are outside that claim.
 - `tests/unit/test_schedulers.py` includes `vectorized_ltf_plan` and the
   counted differences from `ltf_plan`.
 - `tests/unit/test_plan_risk.py` checks that a flat one-sided `G` is
-  recovered from the DFT sum.
+  recovered from the DFT sum at `order=-1` (Hann) and at `order=0`
+  (Kaiser, 32 bins from 0 Hz). It checks the main-lobe level
+  `G * (1 - L * |mean(t)|**2 / S2)` 2 bins from 0 Hz, and the `order=0`
+  leakage against `compute_single_bin`.
   `tests/integration/test_response_scheduler.py` scores the
-  constant-length search against `vectorized_ltf_plan`.
+  constant-length search against `vectorized_ltf_plan` on the frozen
+  Hann plan, and locks the three default-plan risks and sample counts.
 - `tests/unit/test_debias.py` checks the flat design-matrix column, the
   white and pink coefficients, and the refusal of the 1–100 mHz band.
   `tests/integration/test_debiased_wosa.py` compares `fit_band` with

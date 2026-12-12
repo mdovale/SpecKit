@@ -52,11 +52,18 @@ from speckit.plan_risk import (
     constant_length_score,
     kernel_power,
     leaked_density,
+    predicted_means,
     row_risk,
     search_constant_length,
     segment_starts,
 )
 from speckit.response import BinResponse
+from speckit.utils import kaiser_alpha
+
+
+def _kaiser(length: int) -> np.ndarray:
+    """The samples ``SpectrumAnalyzer`` builds for its default ``psll = 200``."""
+    return np.kaiser(length + 1, kaiser_alpha(200) * np.pi)[:-1]
 
 
 def _flat(level: float):
@@ -88,6 +95,64 @@ def test_flat_spectrum_mean_is_g_on_the_dft_grid():
         assert row.nu == pytest.approx(400.0)
         assert row.var == pytest.approx(2.0 * level**2 / row.nu, rel=1e-12)
         assert row.risk == pytest.approx(row.var, rel=1e-12)
+
+
+def test_flat_spectrum_mean_is_g_at_order_zero_outside_the_main_lobe():
+    """Kaiser ``psll = 200``, mean removal, 32 bins away from 0 Hz.
+
+    The main lobe of this window spans about 8 bins on each side, so the
+    mean of the windowed tone is below roundoff and the DFT sum returns
+    the flat one-sided ``G``. The tolerance is the ``order=-1`` one above.
+    """
+    length = 256
+    fs = 256.0
+    level = 2.0 / fs
+    window = _kaiser(length)
+    starts = segment_starts(length * 200, length, 0.0)
+    for freq in (32.0, 32.5):
+        row = row_risk(window, fs, freq, starts, _flat(level), order=0)
+        assert row.mean == pytest.approx(level, rel=1e-12)
+        assert row.nu == pytest.approx(400.0)
+        assert row.risk == pytest.approx(row.var, rel=1e-12)
+
+
+def test_flat_spectrum_inside_the_main_lobe_loses_the_mean_at_order_zero():
+    """Kaiser ``psll = 200``, mean removal, 2 bins from 0 Hz.
+
+    With ``t = w * exp(-i ω n)``, the analysis tap is ``a = t - mean(t)``,
+    so ``sum(|a|**2) = S2 - L * |mean(t)|**2``. A flat ``G`` comes back as
+    ``G * (1 - L * |mean(t)|**2 / S2)``. That is the level ``Gxx`` has at
+    ``order=0`` on white noise. It is below ``G`` and is not rescaled.
+    """
+    length = 256
+    fs = 256.0
+    freq = 2.0
+    level = 2.0 / fs
+    window = _kaiser(length)
+    tone = window * np.exp(-2j * np.pi * freq / fs * np.arange(length))
+    s2 = float(np.dot(window, window))
+    ratio = 1.0 - length * abs(tone.mean()) ** 2 / s2
+    mean = predicted_means(window, fs, np.array([freq]), _flat(level), order=0)[0]
+    assert ratio < 0.99
+    assert mean == pytest.approx(level * ratio, rel=1e-12)
+    plain = predicted_means(window, fs, np.array([freq]), _flat(level), order=-1)[0]
+    assert plain == pytest.approx(level, rel=1e-12)
+
+
+def test_kernel_power_matches_bin_response_coefficient_at_order_zero():
+    """Same check as below, with the mean removed and a Kaiser window."""
+    length = 128
+    fs = 128.0
+    freq = 3.0
+    window = _kaiser(length)
+    response = BinResponse(window, fs, freq, order=0)
+    power = kernel_power(window, fs, np.array([freq]), order=0)[0]
+    for bin_index in (0, 1, 3, 10, length - 3, length - 1):
+        tone = bin_index * fs / length
+        if bin_index > length // 2:
+            tone -= fs
+        href = abs(response.coefficient(tone)) ** 2
+        assert power[bin_index] == pytest.approx(href, rel=1e-10, abs=1e-12)
 
 
 def test_kernel_power_matches_bin_response_coefficient():
@@ -163,9 +228,13 @@ def test_moved_start_changes_the_variance():
 
 
 def test_detrend_order_is_rejected():
+    """Orders 1 and 2 are refused by the row risk, and 0 by the search."""
     window = np.hanning(32)
+    for order in (1, 2):
+        with pytest.raises(ValueError, match="order"):
+            row_risk(window, 32.0, 4.0, np.array([0]), _flat(1.0), order=order)
     with pytest.raises(ValueError, match="order"):
-        row_risk(window, 32.0, 4.0, np.array([0]), _flat(1.0), order=0)
+        search_constant_length(600, 60.0, 6.0, 18.0, _flat(1.0), 4800, order=0)
 
 
 def test_leakage_matches_single_bin_gxx():
@@ -188,6 +257,27 @@ def test_leakage_matches_single_bin_gxx():
         win="hann",
         olap=0.0,
     )
+    assert float(result.Gxx[0]) == pytest.approx(predicted, rel=1e-12)
+
+
+def test_leakage_matches_single_bin_gxx_at_order_zero():
+    """One cosine, the default Kaiser window and mean removal, one segment.
+
+    The neighbor is 3 bins from 0 Hz, inside the main lobe, so removing
+    the mean changes the coefficient. The prediction follows
+    ``compute_single_bin`` at ``order=0`` and not at ``order=-1``.
+    """
+    length = 64
+    fs = 64.0
+    resolution = fs / length
+    neighbor = 3.0
+    tone = neighbor - 0.5 * resolution
+    window = _kaiser(length)
+    predicted = leaked_density(window, fs, neighbor, tone, order=0)
+    plain = leaked_density(window, fs, neighbor, tone, order=-1)
+    series = np.cos(2.0 * np.pi * tone / fs * np.arange(length))
+    result = compute_single_bin(series, fs, freq=neighbor, L=length, olap=0.0)
+    assert abs(predicted - plain) > 1e-6 * plain
     assert float(result.Gxx[0]) == pytest.approx(predicted, rel=1e-12)
 
 
