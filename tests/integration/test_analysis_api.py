@@ -171,6 +171,53 @@ def test_numpy_vs_numba_cross_parity(order, monkeypatch):
     assert_allclose(one.Gxy[0], res_np.Gxy[i], rtol=1e-12)
 
 
+@pytest.mark.parametrize("order", [-1, 0, 1, 2])
+def test_numpy_vs_numba_parity_default_window(order, rand_seed, monkeypatch):
+    """The NumPy per-bin loop agrees with the plan-wide Kaiser kernel.
+
+    The Hann tests above exercise the per-bin loop on both paths. With the
+    default Kaiser window the Numba side is the plan-wide kernel.
+    """
+    N = 50000
+    fs = 200.0
+    x = _white_noise(N)
+
+    res_nb = compute_spectrum(x, fs=fs, order=order, Jdes=200, Kdes=40)
+    calls = _force_numpy_fallback(monkeypatch)
+    res_np = compute_spectrum(x, fs=fs, order=order, Jdes=200, Kdes=40)
+    assert calls["n"] == len(res_np.f)
+
+    assert_allclose(res_nb.f, res_np.f, rtol=0, atol=0)
+    assert_allclose(res_nb.Gxx, res_np.Gxx, rtol=5e-3, atol=5e-12)
+    assert_allclose(res_nb.nu, res_np.nu, rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("order", [-1, 0, 1, 2])
+def test_numpy_vs_numba_cross_parity_default_window(order, monkeypatch):
+    """The NumPy cross-spectrum agrees with the plan-wide Kaiser kernel.
+
+    Same tolerance as the Hann test: 1e-6 of ``sqrt(Gxx * Gyy)``.
+    """
+    rng = np.random.default_rng(0)
+    N, fs = 30_000, 200.0
+    x = rng.standard_normal(N)
+    y = np.roll(x, 5) + 0.5 * rng.standard_normal(N)
+    data = np.vstack([x, y])
+    kw = {"Jdes": 40, "Kdes": 20, "order": order}
+
+    res_nb = compute_spectrum(data, fs=fs, **kw)
+    calls = _force_numpy_fallback(monkeypatch)
+    res_np = compute_spectrum(data, fs=fs, **kw)
+    assert calls["n"] == len(res_np.f)
+
+    assert_allclose(res_nb.f, res_np.f, rtol=0, atol=0)
+    assert_allclose(res_nb.Gxx, res_np.Gxx, rtol=5e-3, atol=5e-12)
+    assert_allclose(res_nb.Gyy, res_np.Gyy, rtol=5e-3, atol=5e-12)
+    scale = np.sqrt(res_nb.Gxx * res_nb.Gyy)
+    assert np.all(np.abs(res_np.Gxy.real - res_nb.Gxy.real) <= 1e-6 * scale)
+    assert np.all(np.abs(res_np.Gxy.imag - res_nb.Gxy.imag) <= 1e-6 * scale)
+
+
 @pytest.mark.parametrize("order", [-1, 0, 1])
 def test_numpy_csd_kernel_sign_on_delay(order):
     """Kernel-level: `_np` CSD equals the Goertzel CSD for a 3-sample delay."""

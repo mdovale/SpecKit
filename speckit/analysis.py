@@ -73,7 +73,14 @@ if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
-from .core import _bin_stats, _build_Q, _overlap_dof, segment_coefficients
+from .core import (
+    _bin_stats,
+    _build_Q,
+    _overlap_dof,
+    _plan_kaiser_stats,
+    _plan_kernel_enabled,
+    segment_coefficients,
+)
 from .matrix import pair_matrix as _pair_matrix
 from .matrix import spectral_matrix as _spectral_matrix
 
@@ -975,10 +982,21 @@ class SpectrumAnalyzer:
         -----
         - Cross-spectrum sign convention matches SciPy: Pxy = X * conj(Y)
         (Im{Pxy} = i_x * r_y - r_x * i_y).
-        - Uses per-L window cache and per-(L,order) Q cache.
+        - With Numba on and the Kaiser window, one call to
+          ``speckit.core._plan_kaiser_stats`` computes every bin. It returns
+          the same ``MXX``, ``MYY``, ``X * conj(Y)``, ``M2``, ``S1``, and ``S2``
+          as the per-bin loop. That call has no per-bin clock, so every
+          elapsed entry holds its wall time divided by the number of bins,
+          and the entries still sum to the call's time.
+        - Otherwise the loop runs bin by bin with ``_bin_stats``, a per-L
+          window cache, and a per-(L, order) Q cache. Each elapsed entry is
+          the time of its bin before the ``nu`` computation.
         """
         plan = self._plan_cache  # plan() already validated & cached before calling
         assert plan is not None
+
+        if self.config["win_func"] is np_kaiser and _plan_kernel_enabled():
+            return self._lpsd_core_kaiser(f_indices)
 
         results_block: list[list[int | complex | float]] = []
 
@@ -1051,6 +1069,71 @@ class SpectrumAnalyzer:
             )
 
         return results_block
+
+    def _lpsd_core_kaiser(
+        self, f_indices: np.ndarray
+    ) -> list[list[int | complex | float]]:
+        """Rows of ``_lpsd_core`` from one plan-wide Kaiser kernel call.
+
+        The window is ``np.kaiser(L + 1, alpha * pi)[:-1]``, built inside the
+        kernel. The rows have the layout ``_lpsd_core`` documents.
+
+        Parameters
+        ----------
+        f_indices : np.ndarray
+            Frequency-bin indices into the cached plan.
+
+        Returns
+        -------
+        list of list
+            One row per index, as in ``_lpsd_core``.
+
+        Raises
+        ------
+        RuntimeError
+            If the Kaiser window has no alpha.
+        ValueError
+            If a segment start is out of bounds.
+        """
+        plan = self._plan_cache
+        assert plan is not None
+        alpha = self.config.get("alpha", None)
+        if alpha is None:
+            raise RuntimeError("Kaiser window selected but 'alpha' is not set.")
+
+        indices = [int(i) for i in f_indices]
+        lengths = np.asarray(plan["L"], dtype=np.int64)[indices]
+        freqs = np.asarray(plan["f"], dtype=np.float64)[indices]
+        starts = [plan["D"][i] for i in indices]
+        x2 = self.x2 if self.iscsd else None
+
+        t0 = time.perf_counter()
+        stats, s1, s2, nu = _plan_kaiser_stats(
+            self.x1,
+            x2,
+            lengths,
+            freqs,
+            starts,
+            float(self.fs),
+            int(self.config["order"]),
+            float(alpha * np.pi),
+        )
+        elapsed = (time.perf_counter() - t0) / max(len(indices), 1)
+
+        return [
+            [
+                i,
+                complex(stats[b, 2], stats[b, 3]),
+                float(stats[b, 0]),
+                float(stats[b, 1]),
+                float(s1[b] * s1[b]),
+                float(s2[b]),
+                float(stats[b, 4]),
+                float(elapsed),
+                float(nu[b]),
+            ]
+            for b, i in enumerate(indices)
+        ]
 
 
 class SpectrumResult:

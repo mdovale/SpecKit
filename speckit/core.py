@@ -88,6 +88,9 @@ __all__ = [
     # plan-wide Kaiser kernel
     "_kaiser_fill",
     "_window_sums",
+    "_plan_stats_kaiser_nb",
+    "_plan_kernel_enabled",
+    "_plan_kaiser_stats",
 ]
 
 import math
@@ -1730,10 +1733,13 @@ def _overlap_dof_nb(w: np.ndarray, starts: np.ndarray) -> float:
 # Plan-wide Kaiser kernel
 # ----------------------------------------------------------------------
 #
-# Helpers for a plan-wide Kaiser kernel. The window and the sums repeat
-# NumPy's operations in NumPy's order, so they equal
-# np.kaiser(L + 1, beta)[:-1], np.sum(w), and np.sum(w * w) bit for bit.
-# They are compiled with fastmath off.
+# One Numba call computes every bin of a plan for the default Kaiser window.
+# Each bin builds its window, the sums S1 and S2, and nu, then runs the
+# Goertzel recurrence. The window and the sums repeat NumPy's operations in
+# NumPy's order, so they equal np.kaiser(L + 1, beta)[:-1], np.sum(w), and
+# np.sum(w * w) bit for bit. Those helpers are compiled with fastmath off.
+# The Goertzel helpers keep fastmath on and repeat the expressions of the
+# per-bin kernels above, so MXX, MYY, mu_r, mu_i, and M2 match those kernels.
 
 if _i0A is None or _i0B is None:  # pragma: no cover
     _I0_TABLES = None
@@ -2019,3 +2025,1118 @@ def _window_sums(w: np.ndarray) -> tuple[float, float]:
     """
     L = w.shape[0]
     return 0.0 + _pairwise_sum(w, 0, L, False), 0.0 + _pairwise_sum(w, 0, L, True)
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel8_shift_auto(
+    x: np.ndarray,
+    starts: np.ndarray,
+    j: int,
+    L: int,
+    w: np.ndarray,
+    cosw: float,
+    sinw: float,
+    coeff: float,
+    shift: np.ndarray,
+    xx: np.ndarray,
+) -> None:
+    """Auto powers of segments ``j`` to ``j + 7`` of ``(x - shift[k]) * w``.
+
+    Eight independent recurrences advance together, so a step does not
+    wait on the previous one. Each is the per-bin kernel's
+    ``s0 = v + coeff * s1 - s2``. ``shift`` holds the segment means for
+    ``order = 0`` and zeros for ``order = -1``. Subtracting ``+0.0``
+    returns the sample unchanged. The power ``r * r + i * i`` is formed
+    here, next to the recurrence, as in the per-bin kernel. Forming it
+    from stored ``r`` and ``i`` lets LLVM fuse a different multiply-add
+    and moves the last bit.
+
+    Parameters
+    ----------
+    x : (N,) ndarray
+        Series.
+    starts : (K,) ndarray
+        Segment starts of the bin.
+    j : int
+        First of the eight segments.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    cosw, sinw, coeff : float
+        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    shift : (8,) ndarray
+        Value subtracted from every sample of each segment.
+    xx : (K,) ndarray
+        Output. Entries ``j`` to ``j + 7`` receive ``|X|**2``.
+    """
+    p0 = starts[j]
+    p1 = starts[j + 1]
+    p2 = starts[j + 2]
+    p3 = starts[j + 3]
+    p4 = starts[j + 4]
+    p5 = starts[j + 5]
+    p6 = starts[j + 6]
+    p7 = starts[j + 7]
+    m0 = shift[0]
+    m1 = shift[1]
+    m2 = shift[2]
+    m3 = shift[3]
+    m4 = shift[4]
+    m5 = shift[5]
+    m6 = shift[6]
+    m7 = shift[7]
+    a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = 0.0
+    c0 = c1 = c2 = c3 = c4 = c5 = c6 = c7 = 0.0
+    for n in range(L):
+        wn = w[n]
+        z0 = (x[p0 + n] - m0) * wn + coeff * a0 - c0
+        z1 = (x[p1 + n] - m1) * wn + coeff * a1 - c1
+        z2 = (x[p2 + n] - m2) * wn + coeff * a2 - c2
+        z3 = (x[p3 + n] - m3) * wn + coeff * a3 - c3
+        z4 = (x[p4 + n] - m4) * wn + coeff * a4 - c4
+        z5 = (x[p5 + n] - m5) * wn + coeff * a5 - c5
+        z6 = (x[p6 + n] - m6) * wn + coeff * a6 - c6
+        z7 = (x[p7 + n] - m7) * wn + coeff * a7 - c7
+        c0, a0 = a0, z0
+        c1, a1 = a1, z1
+        c2, a2 = a2, z2
+        c3, a3 = a3, z3
+        c4, a4 = a4, z4
+        c5, a5 = a5, z5
+        c6, a6 = a6, z6
+        c7, a7 = a7, z7
+    r = a0 - c0 * cosw
+    i = c0 * sinw
+    xx[j] = r * r + i * i
+    r = a1 - c1 * cosw
+    i = c1 * sinw
+    xx[j + 1] = r * r + i * i
+    r = a2 - c2 * cosw
+    i = c2 * sinw
+    xx[j + 2] = r * r + i * i
+    r = a3 - c3 * cosw
+    i = c3 * sinw
+    xx[j + 3] = r * r + i * i
+    r = a4 - c4 * cosw
+    i = c4 * sinw
+    xx[j + 4] = r * r + i * i
+    r = a5 - c5 * cosw
+    i = c5 * sinw
+    xx[j + 5] = r * r + i * i
+    r = a6 - c6 * cosw
+    i = c6 * sinw
+    xx[j + 6] = r * r + i * i
+    r = a7 - c7 * cosw
+    i = c7 * sinw
+    xx[j + 7] = r * r + i * i
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel8_poly_auto(
+    x: np.ndarray,
+    starts: np.ndarray,
+    j: int,
+    L: int,
+    w: np.ndarray,
+    cosw: float,
+    sinw: float,
+    coeff: float,
+    Q: np.ndarray,
+    xx: np.ndarray,
+) -> None:
+    """Auto powers of segments ``j`` to ``j + 7`` after a polynomial detrend.
+
+    Each segment subtracts ``Q @ (Q.T @ segment)`` one row at a time, with
+    the helpers of ``_stats_poly_auto``. Eight recurrences advance
+    together, and each power is formed next to its recurrence.
+
+    Parameters
+    ----------
+    x : (N,) ndarray
+        Series.
+    starts : (K,) ndarray
+        Segment starts of the bin.
+    j : int
+        First of the eight segments.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    cosw, sinw, coeff : float
+        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    Q : (L, order + 1) ndarray
+        Orthonormal basis from ``_build_Q``.
+    xx : (K,) ndarray
+        Output. Entries ``j`` to ``j + 7`` receive ``|X|**2``.
+    """
+    p0 = starts[j]
+    p1 = starts[j + 1]
+    p2 = starts[j + 2]
+    p3 = starts[j + 3]
+    p4 = starts[j + 4]
+    p5 = starts[j + 5]
+    p6 = starts[j + 6]
+    p7 = starts[j + 7]
+    g0 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p0, L)
+    g1 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p1, L)
+    g2 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p2, L)
+    g3 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p3, L)
+    g4 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p4, L)
+    g5 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p5, L)
+    g6 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p6, L)
+    g7 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p7, L)
+    a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = 0.0
+    c0 = c1 = c2 = c3 = c4 = c5 = c6 = c7 = 0.0
+    for n in range(L):
+        wn = w[n]
+        q0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g0)
+        q1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
+        q2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
+        q3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g3)
+        q4 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g4)
+        q5 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g5)
+        q6 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g6)
+        q7 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g7)
+        z0 = (x[p0 + n] - q0) * wn + coeff * a0 - c0
+        z1 = (x[p1 + n] - q1) * wn + coeff * a1 - c1
+        z2 = (x[p2 + n] - q2) * wn + coeff * a2 - c2
+        z3 = (x[p3 + n] - q3) * wn + coeff * a3 - c3
+        z4 = (x[p4 + n] - q4) * wn + coeff * a4 - c4
+        z5 = (x[p5 + n] - q5) * wn + coeff * a5 - c5
+        z6 = (x[p6 + n] - q6) * wn + coeff * a6 - c6
+        z7 = (x[p7 + n] - q7) * wn + coeff * a7 - c7
+        c0, a0 = a0, z0
+        c1, a1 = a1, z1
+        c2, a2 = a2, z2
+        c3, a3 = a3, z3
+        c4, a4 = a4, z4
+        c5, a5 = a5, z5
+        c6, a6 = a6, z6
+        c7, a7 = a7, z7
+    r = a0 - c0 * cosw
+    i = c0 * sinw
+    xx[j] = r * r + i * i
+    r = a1 - c1 * cosw
+    i = c1 * sinw
+    xx[j + 1] = r * r + i * i
+    r = a2 - c2 * cosw
+    i = c2 * sinw
+    xx[j + 2] = r * r + i * i
+    r = a3 - c3 * cosw
+    i = c3 * sinw
+    xx[j + 3] = r * r + i * i
+    r = a4 - c4 * cosw
+    i = c4 * sinw
+    xx[j + 4] = r * r + i * i
+    r = a5 - c5 * cosw
+    i = c5 * sinw
+    xx[j + 5] = r * r + i * i
+    r = a6 - c6 * cosw
+    i = c6 * sinw
+    xx[j + 6] = r * r + i * i
+    r = a7 - c7 * cosw
+    i = c7 * sinw
+    xx[j + 7] = r * r + i * i
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel4_shift_csd(
+    x1: np.ndarray,
+    x2: np.ndarray,
+    starts: np.ndarray,
+    j: int,
+    L: int,
+    w: np.ndarray,
+    cosw: float,
+    sinw: float,
+    coeff: float,
+    shift1: np.ndarray,
+    shift2: np.ndarray,
+    xx: np.ndarray,
+    yy: np.ndarray,
+    xyr: np.ndarray,
+    xyi: np.ndarray,
+) -> None:
+    """Cross products of segments ``j`` to ``j + 3`` of two shifted series.
+
+    Four segments of each channel advance together, eight recurrences in
+    all. ``shift1`` and ``shift2`` hold the segment means for
+    ``order = 0`` and zeros for ``order = -1``. The products are those of
+    ``_stats_win_only_csd``, formed next to the recurrences. The sign is
+    ``Pxy = X * conj(Y)``.
+
+    Parameters
+    ----------
+    x1, x2 : (N,) ndarray
+        The two series.
+    starts : (K,) ndarray
+        Segment starts of the bin.
+    j : int
+        First of the four segments.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    cosw, sinw, coeff : float
+        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    shift1, shift2 : (4,) ndarray
+        Values subtracted from each segment of ``x1`` and ``x2``.
+    xx, yy, xyr, xyi : (K,) ndarray
+        Output. Entries ``j`` to ``j + 3`` receive ``|X|**2``, ``|Y|**2``,
+        and the real and imaginary parts of ``X * conj(Y)``.
+    """
+    p0 = starts[j]
+    p1 = starts[j + 1]
+    p2 = starts[j + 2]
+    p3 = starts[j + 3]
+    m0 = shift1[0]
+    h0 = shift2[0]
+    m1 = shift1[1]
+    h1 = shift2[1]
+    m2 = shift1[2]
+    h2 = shift2[2]
+    m3 = shift1[3]
+    h3 = shift2[3]
+    a0 = a1 = a2 = a3 = 0.0
+    c0 = c1 = c2 = c3 = 0.0
+    b0 = b1 = b2 = b3 = 0.0
+    d0 = d1 = d2 = d3 = 0.0
+    for n in range(L):
+        wn = w[n]
+        z0 = (x1[p0 + n] - m0) * wn + coeff * a0 - c0
+        y0 = (x2[p0 + n] - h0) * wn + coeff * b0 - d0
+        z1 = (x1[p1 + n] - m1) * wn + coeff * a1 - c1
+        y1 = (x2[p1 + n] - h1) * wn + coeff * b1 - d1
+        z2 = (x1[p2 + n] - m2) * wn + coeff * a2 - c2
+        y2 = (x2[p2 + n] - h2) * wn + coeff * b2 - d2
+        z3 = (x1[p3 + n] - m3) * wn + coeff * a3 - c3
+        y3 = (x2[p3 + n] - h3) * wn + coeff * b3 - d3
+        c0, a0 = a0, z0
+        d0, b0 = b0, y0
+        c1, a1 = a1, z1
+        d1, b1 = b1, y1
+        c2, a2 = a2, z2
+        d2, b2 = b2, y2
+        c3, a3 = a3, z3
+        d3, b3 = b3, y3
+    r1 = a0 - c0 * cosw
+    i1 = c0 * sinw
+    r2 = b0 - d0 * cosw
+    i2 = d0 * sinw
+    xx[j] = r1 * r1 + i1 * i1
+    yy[j] = r2 * r2 + i2 * i2
+    xyr[j] = r1 * r2 + i1 * i2
+    xyi[j] = i1 * r2 - r1 * i2
+    r1 = a1 - c1 * cosw
+    i1 = c1 * sinw
+    r2 = b1 - d1 * cosw
+    i2 = d1 * sinw
+    xx[j + 1] = r1 * r1 + i1 * i1
+    yy[j + 1] = r2 * r2 + i2 * i2
+    xyr[j + 1] = r1 * r2 + i1 * i2
+    xyi[j + 1] = i1 * r2 - r1 * i2
+    r1 = a2 - c2 * cosw
+    i1 = c2 * sinw
+    r2 = b2 - d2 * cosw
+    i2 = d2 * sinw
+    xx[j + 2] = r1 * r1 + i1 * i1
+    yy[j + 2] = r2 * r2 + i2 * i2
+    xyr[j + 2] = r1 * r2 + i1 * i2
+    xyi[j + 2] = i1 * r2 - r1 * i2
+    r1 = a3 - c3 * cosw
+    i1 = c3 * sinw
+    r2 = b3 - d3 * cosw
+    i2 = d3 * sinw
+    xx[j + 3] = r1 * r1 + i1 * i1
+    yy[j + 3] = r2 * r2 + i2 * i2
+    xyr[j + 3] = r1 * r2 + i1 * i2
+    xyi[j + 3] = i1 * r2 - r1 * i2
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel4_poly_csd(
+    x1: np.ndarray,
+    x2: np.ndarray,
+    starts: np.ndarray,
+    j: int,
+    L: int,
+    w: np.ndarray,
+    cosw: float,
+    sinw: float,
+    coeff: float,
+    Q: np.ndarray,
+    xx: np.ndarray,
+    yy: np.ndarray,
+    xyr: np.ndarray,
+    xyi: np.ndarray,
+) -> None:
+    """Cross products of segments ``j`` to ``j + 3`` after a polynomial detrend.
+
+    The same ``Q`` detrends both channels, with the helpers of
+    ``_stats_poly_csd``. Four segments of each channel advance together.
+    The sign is ``Pxy = X * conj(Y)``.
+
+    Parameters
+    ----------
+    x1, x2 : (N,) ndarray
+        The two series.
+    starts : (K,) ndarray
+        Segment starts of the bin.
+    j : int
+        First of the four segments.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    cosw, sinw, coeff : float
+        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    Q : (L, order + 1) ndarray
+        Orthonormal basis from ``_build_Q``.
+    xx, yy, xyr, xyi : (K,) ndarray
+        Output. Entries ``j`` to ``j + 3`` receive ``|X|**2``, ``|Y|**2``,
+        and the real and imaginary parts of ``X * conj(Y)``.
+    """
+    p0 = starts[j]
+    p1 = starts[j + 1]
+    p2 = starts[j + 2]
+    p3 = starts[j + 3]
+    g0 = _apply_poly_detrend_inplace_nb_alpha(x1, Q, p0, L)
+    f0 = _apply_poly_detrend_inplace_nb_alpha(x2, Q, p0, L)
+    g1 = _apply_poly_detrend_inplace_nb_alpha(x1, Q, p1, L)
+    f1 = _apply_poly_detrend_inplace_nb_alpha(x2, Q, p1, L)
+    g2 = _apply_poly_detrend_inplace_nb_alpha(x1, Q, p2, L)
+    f2 = _apply_poly_detrend_inplace_nb_alpha(x2, Q, p2, L)
+    g3 = _apply_poly_detrend_inplace_nb_alpha(x1, Q, p3, L)
+    f3 = _apply_poly_detrend_inplace_nb_alpha(x2, Q, p3, L)
+    a0 = a1 = a2 = a3 = 0.0
+    c0 = c1 = c2 = c3 = 0.0
+    b0 = b1 = b2 = b3 = 0.0
+    d0 = d1 = d2 = d3 = 0.0
+    for n in range(L):
+        wn = w[n]
+        q0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g0)
+        u0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f0)
+        q1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
+        u1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f1)
+        q2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
+        u2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f2)
+        q3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g3)
+        u3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f3)
+        z0 = (x1[p0 + n] - q0) * wn + coeff * a0 - c0
+        y0 = (x2[p0 + n] - u0) * wn + coeff * b0 - d0
+        z1 = (x1[p1 + n] - q1) * wn + coeff * a1 - c1
+        y1 = (x2[p1 + n] - u1) * wn + coeff * b1 - d1
+        z2 = (x1[p2 + n] - q2) * wn + coeff * a2 - c2
+        y2 = (x2[p2 + n] - u2) * wn + coeff * b2 - d2
+        z3 = (x1[p3 + n] - q3) * wn + coeff * a3 - c3
+        y3 = (x2[p3 + n] - u3) * wn + coeff * b3 - d3
+        c0, a0 = a0, z0
+        d0, b0 = b0, y0
+        c1, a1 = a1, z1
+        d1, b1 = b1, y1
+        c2, a2 = a2, z2
+        d2, b2 = b2, y2
+        c3, a3 = a3, z3
+        d3, b3 = b3, y3
+    r1 = a0 - c0 * cosw
+    i1 = c0 * sinw
+    r2 = b0 - d0 * cosw
+    i2 = d0 * sinw
+    xx[j] = r1 * r1 + i1 * i1
+    yy[j] = r2 * r2 + i2 * i2
+    xyr[j] = r1 * r2 + i1 * i2
+    xyi[j] = i1 * r2 - r1 * i2
+    r1 = a1 - c1 * cosw
+    i1 = c1 * sinw
+    r2 = b1 - d1 * cosw
+    i2 = d1 * sinw
+    xx[j + 1] = r1 * r1 + i1 * i1
+    yy[j + 1] = r2 * r2 + i2 * i2
+    xyr[j + 1] = r1 * r2 + i1 * i2
+    xyi[j + 1] = i1 * r2 - r1 * i2
+    r1 = a2 - c2 * cosw
+    i1 = c2 * sinw
+    r2 = b2 - d2 * cosw
+    i2 = d2 * sinw
+    xx[j + 2] = r1 * r1 + i1 * i1
+    yy[j + 2] = r2 * r2 + i2 * i2
+    xyr[j + 2] = r1 * r2 + i1 * i2
+    xyi[j + 2] = i1 * r2 - r1 * i2
+    r1 = a3 - c3 * cosw
+    i1 = c3 * sinw
+    r2 = b3 - d3 * cosw
+    i2 = d3 * sinw
+    xx[j + 3] = r1 * r1 + i1 * i1
+    yy[j + 3] = r2 * r2 + i2 * i2
+    xyr[j + 3] = r1 * r2 + i1 * i2
+    xyi[j + 3] = i1 * r2 - r1 * i2
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel1_shift_auto(
+    x: np.ndarray,
+    p: int,
+    L: int,
+    w: np.ndarray,
+    cosw: float,
+    sinw: float,
+    coeff: float,
+    m: float,
+) -> float:
+    """Auto power of one segment of ``(x - m) * w`` starting at ``p``.
+
+    Parameters
+    ----------
+    x : (N,) ndarray
+        Series.
+    p : int
+        Segment start.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    cosw, sinw, coeff : float
+        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    m : float
+        Segment mean for ``order = 0``, or ``0.0``.
+
+    Returns
+    -------
+    float
+        ``|X|**2``.
+    """
+    s0 = 0.0
+    s1 = 0.0
+    s2 = 0.0
+    for n in range(L):
+        v = (x[p + n] - m) * w[n]
+        s0 = v + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    r = s1 - s2 * cosw
+    i = s2 * sinw
+    return r * r + i * i
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel1_poly_auto(
+    x: np.ndarray,
+    p: int,
+    L: int,
+    w: np.ndarray,
+    cosw: float,
+    sinw: float,
+    coeff: float,
+    Q: np.ndarray,
+) -> float:
+    """Auto power of one segment starting at ``p`` after a polynomial detrend.
+
+    Parameters
+    ----------
+    x : (N,) ndarray
+        Series.
+    p : int
+        Segment start.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    cosw, sinw, coeff : float
+        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    Q : (L, order + 1) ndarray
+        Orthonormal basis from ``_build_Q``.
+
+    Returns
+    -------
+    float
+        ``|X|**2``.
+    """
+    g = _apply_poly_detrend_inplace_nb_alpha(x, Q, p, L)
+    s0 = 0.0
+    s1 = 0.0
+    s2 = 0.0
+    for n in range(L):
+        qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g)
+        v = (x[p + n] - qdot) * w[n]
+        s0 = v + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    r = s1 - s2 * cosw
+    i = s2 * sinw
+    return r * r + i * i
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel1_shift_csd(
+    x1: np.ndarray,
+    x2: np.ndarray,
+    p: int,
+    L: int,
+    w: np.ndarray,
+    cosw: float,
+    sinw: float,
+    coeff: float,
+    m1: float,
+    m2: float,
+) -> tuple[float, float, float, float]:
+    """Cross products of one segment of two shifted series starting at ``p``.
+
+    Parameters
+    ----------
+    x1, x2 : (N,) ndarray
+        The two series.
+    p : int
+        Segment start.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    cosw, sinw, coeff : float
+        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    m1, m2 : float
+        Segment means for ``order = 0``, or ``0.0``.
+
+    Returns
+    -------
+    xx, yy, xyr, xyi : float
+        ``|X|**2``, ``|Y|**2``, and the real and imaginary parts of
+        ``X * conj(Y)``.
+    """
+    s0 = 0.0
+    s1 = 0.0
+    s2 = 0.0
+    for n in range(L):
+        v = (x1[p + n] - m1) * w[n]
+        s0 = v + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    r1 = s1 - s2 * cosw
+    i1 = s2 * sinw
+
+    s0 = 0.0
+    s1 = 0.0
+    s2 = 0.0
+    for n in range(L):
+        v = (x2[p + n] - m2) * w[n]
+        s0 = v + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    r2 = s1 - s2 * cosw
+    i2 = s2 * sinw
+
+    return (
+        r1 * r1 + i1 * i1,
+        r2 * r2 + i2 * i2,
+        r1 * r2 + i1 * i2,
+        i1 * r2 - r1 * i2,
+    )
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel1_poly_csd(
+    x1: np.ndarray,
+    x2: np.ndarray,
+    p: int,
+    L: int,
+    w: np.ndarray,
+    cosw: float,
+    sinw: float,
+    coeff: float,
+    Q: np.ndarray,
+) -> tuple[float, float, float, float]:
+    """Cross products of one segment starting at ``p`` after a polynomial detrend.
+
+    Parameters
+    ----------
+    x1, x2 : (N,) ndarray
+        The two series.
+    p : int
+        Segment start.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    cosw, sinw, coeff : float
+        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    Q : (L, order + 1) ndarray
+        Orthonormal basis from ``_build_Q``.
+
+    Returns
+    -------
+    xx, yy, xyr, xyi : float
+        ``|X|**2``, ``|Y|**2``, and the real and imaginary parts of
+        ``X * conj(Y)``.
+    """
+    g1 = _apply_poly_detrend_inplace_nb_alpha(x1, Q, p, L)
+    g2 = _apply_poly_detrend_inplace_nb_alpha(x2, Q, p, L)
+
+    s0 = 0.0
+    s1 = 0.0
+    s2 = 0.0
+    for n in range(L):
+        qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
+        v = (x1[p + n] - qdot) * w[n]
+        s0 = v + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    r1 = s1 - s2 * cosw
+    i1 = s2 * sinw
+
+    s0 = 0.0
+    s1 = 0.0
+    s2 = 0.0
+    for n in range(L):
+        qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
+        v = (x2[p + n] - qdot) * w[n]
+        s0 = v + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    r2 = s1 - s2 * cosw
+    i2 = s2 * sinw
+
+    return (
+        r1 * r1 + i1 * i1,
+        r2 * r2 + i2 * i2,
+        r1 * r2 + i1 * i2,
+        i1 * r2 - r1 * i2,
+    )
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel_auto_bin(
+    x: np.ndarray,
+    starts: np.ndarray,
+    L: int,
+    w: np.ndarray,
+    omega: float,
+    order: int,
+    Q: np.ndarray,
+    xx: np.ndarray,
+) -> None:
+    """Auto power of every segment of one bin, in the order of ``starts``.
+
+    Segments go eight at a time through ``_goertzel8_shift_auto`` or
+    ``_goertzel8_poly_auto``. The last ``K % 8`` go one at a time.
+
+    Parameters
+    ----------
+    x : (N,) ndarray
+        Series.
+    starts : (K,) ndarray
+        Segment starts.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    omega : float
+        Digital radian frequency, ``2 pi f / fs``.
+    order : int
+        Detrend order: -1, 0, 1, or 2.
+    Q : (L, order + 1) ndarray
+        Basis from ``_build_Q`` for orders 1 and 2. Not read otherwise.
+    xx : (K,) ndarray
+        Output ``|X|**2`` per segment.
+    """
+    cosw = np.cos(omega)
+    sinw = np.sin(omega)
+    coeff = 2.0 * cosw
+    K = starts.shape[0]
+    shift = np.zeros(8, np.float64)
+    j = 0
+    while j + 8 <= K:
+        if order >= 1:
+            _goertzel8_poly_auto(x, starts, j, L, w, cosw, sinw, coeff, Q, xx)
+        else:
+            if order == 0:
+                for k in range(8):
+                    shift[k] = _apply_detrend0_inplace_nb_mean(x, starts[j + k], L)
+            _goertzel8_shift_auto(x, starts, j, L, w, cosw, sinw, coeff, shift, xx)
+        j += 8
+    while j < K:
+        p = starts[j]
+        if order >= 1:
+            xx[j] = _goertzel1_poly_auto(x, p, L, w, cosw, sinw, coeff, Q)
+        else:
+            m = 0.0
+            if order == 0:
+                m = _apply_detrend0_inplace_nb_mean(x, p, L)
+            xx[j] = _goertzel1_shift_auto(x, p, L, w, cosw, sinw, coeff, m)
+        j += 1
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel_csd_bin(
+    x1: np.ndarray,
+    x2: np.ndarray,
+    starts: np.ndarray,
+    L: int,
+    w: np.ndarray,
+    omega: float,
+    order: int,
+    Q: np.ndarray,
+    xx: np.ndarray,
+    yy: np.ndarray,
+    xyr: np.ndarray,
+    xyi: np.ndarray,
+) -> None:
+    """Cross products of every segment of one bin, in the order of ``starts``.
+
+    Segments go four at a time through ``_goertzel4_shift_csd`` or
+    ``_goertzel4_poly_csd``. The last ``K % 4`` go one at a time.
+
+    Parameters
+    ----------
+    x1, x2 : (N,) ndarray
+        The two series.
+    starts : (K,) ndarray
+        Segment starts.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    omega : float
+        Digital radian frequency, ``2 pi f / fs``.
+    order : int
+        Detrend order: -1, 0, 1, or 2.
+    Q : (L, order + 1) ndarray
+        Basis from ``_build_Q`` for orders 1 and 2. Not read otherwise.
+    xx, yy, xyr, xyi : (K,) ndarray
+        Output ``|X|**2``, ``|Y|**2``, and the real and imaginary parts of
+        ``X * conj(Y)`` per segment.
+    """
+    cosw = np.cos(omega)
+    sinw = np.sin(omega)
+    coeff = 2.0 * cosw
+    K = starts.shape[0]
+    shift1 = np.zeros(4, np.float64)
+    shift2 = np.zeros(4, np.float64)
+    j = 0
+    while j + 4 <= K:
+        if order >= 1:
+            _goertzel4_poly_csd(
+                x1, x2, starts, j, L, w, cosw, sinw, coeff, Q, xx, yy, xyr, xyi
+            )
+        else:
+            if order == 0:
+                for k in range(4):
+                    shift1[k] = _apply_detrend0_inplace_nb_mean(x1, starts[j + k], L)
+                    shift2[k] = _apply_detrend0_inplace_nb_mean(x2, starts[j + k], L)
+            _goertzel4_shift_csd(
+                x1,
+                x2,
+                starts,
+                j,
+                L,
+                w,
+                cosw,
+                sinw,
+                coeff,
+                shift1,
+                shift2,
+                xx,
+                yy,
+                xyr,
+                xyi,
+            )
+        j += 4
+    while j < K:
+        p = starts[j]
+        if order >= 1:
+            a, b, c, d = _goertzel1_poly_csd(x1, x2, p, L, w, cosw, sinw, coeff, Q)
+        else:
+            m1 = 0.0
+            m2 = 0.0
+            if order == 0:
+                m1 = _apply_detrend0_inplace_nb_mean(x1, p, L)
+                m2 = _apply_detrend0_inplace_nb_mean(x2, p, L)
+            a, b, c, d = _goertzel1_shift_csd(
+                x1, x2, p, L, w, cosw, sinw, coeff, m1, m2
+            )
+        xx[j] = a
+        yy[j] = b
+        xyr[j] = c
+        xyi[j] = d
+        j += 1
+
+
+@_njit(parallel=True, fastmath=True, cache=True)
+def _plan_stats_kaiser_nb(
+    x1: np.ndarray,
+    x2: np.ndarray,
+    cross: bool,
+    lengths: np.ndarray,
+    omegas: np.ndarray,
+    starts_flat: np.ndarray,
+    offsets: np.ndarray,
+    order: int,
+    q_flat: np.ndarray,
+    q_offsets: np.ndarray,
+    n_basis: int,
+    beta: float,
+    a_coef: np.ndarray,
+    b_coef: np.ndarray,
+    deal: np.ndarray,
+    stats: np.ndarray,
+    s1: np.ndarray,
+    s2: np.ndarray,
+    nu: np.ndarray,
+) -> None:
+    """Window, sums, ``nu``, and bin statistics for every bin of a plan.
+
+    ``prange`` runs over ``deal``, a permutation of the bins. The workqueue
+    layer gives each thread one contiguous run of that range, and ``deal``
+    spreads the long windows across those runs. Results are written by bin
+    index, so the permutation does not change them.
+
+    Parameters
+    ----------
+    x1, x2 : (N,) ndarray
+        Series. ``x2`` is read only when ``cross`` is True.
+    cross : bool
+        Whether to compute the cross-spectrum of ``x1`` and ``x2``.
+    lengths : (nf,) ndarray
+        Segment length of each bin.
+    omegas : (nf,) ndarray
+        Digital radian frequency of each bin.
+    starts_flat : ndarray
+        Segment starts of every bin, concatenated.
+    offsets : (nf + 1,) ndarray
+        Bin ``b`` owns ``starts_flat[offsets[b]:offsets[b + 1]]``.
+    order : int
+        Detrend order: -1, 0, 1, or 2.
+    q_flat : ndarray
+        ``_build_Q`` bases for orders 1 and 2, each raveled, concatenated.
+    q_offsets : (nf + 1,) ndarray
+        Bin ``b`` owns ``L * n_basis`` values from ``q_offsets[b]``.
+    n_basis : int
+        Columns of each basis, ``order + 1``, or 0 when ``order < 1``.
+    beta : float
+        Kaiser shape parameter.
+    a_coef, b_coef : ndarray
+        NumPy's ``_i0A`` and ``_i0B`` tables.
+    deal : (nf,) ndarray
+        Order in which ``prange`` visits the bins.
+    stats : (nf, 5) ndarray
+        Output ``MXX``, ``MYY``, ``mu_r``, ``mu_i``, ``M2`` per bin.
+    s1, s2, nu : (nf,) ndarray
+        Output window sums and degrees of freedom per bin.
+    """
+    for t in _prange(deal.shape[0]):
+        b = deal[t]
+        L = lengths[b]
+        lo = offsets[b]
+        hi = offsets[b + 1]
+        K = hi - lo
+        starts = starts_flat[lo:hi]
+
+        w = np.empty(L, np.float64)
+        _kaiser_fill(w, beta, a_coef, b_coef)
+        sum1, sum2 = _window_sums(w)
+        s1[b] = sum1
+        s2[b] = sum2
+        nu[b] = _overlap_dof_nb(w, starts)
+
+        q0 = q_offsets[b]
+        Q = q_flat[q0 : q0 + L * n_basis].reshape((L, n_basis))
+
+        xx = np.empty(K, np.float64)
+        if cross:
+            yy = np.empty(K, np.float64)
+            xyr = np.empty(K, np.float64)
+            xyi = np.empty(K, np.float64)
+            _goertzel_csd_bin(
+                x1, x2, starts, L, w, omegas[b], order, Q, xx, yy, xyr, xyi
+            )
+            mxx, myy, mu_r, mu_i, m2 = _reduce_stats_nb(xx, yy, xyr, xyi)
+        else:
+            # An auto bin's MYY and Re{XY} are its MXX, as in _stats_*_auto.
+            _goertzel_auto_bin(x1, starts, L, w, omegas[b], order, Q, xx)
+            zeros = np.zeros(K, np.float64)
+            mxx, myy, mu_r, mu_i, m2 = _reduce_stats_nb(xx, xx, xx, zeros)
+        stats[b, 0] = mxx
+        stats[b, 1] = myy
+        stats[b, 2] = mu_r
+        stats[b, 3] = mu_i
+        stats[b, 4] = m2
+
+
+def _plan_kernel_enabled() -> bool:
+    """Return whether ``_plan_kaiser_stats`` can run.
+
+    It needs Numba, read from ``_NUMBA_ENABLED`` at call time, and NumPy's
+    ``i0`` coefficient tables.
+
+    Returns
+    -------
+    bool
+        True when the plan-wide Kaiser kernel is available.
+    """
+    return bool(_NUMBA_ENABLED) and _I0_TABLES is not None
+
+
+def _deal_bins(lengths: np.ndarray, n_runs: int) -> np.ndarray:
+    """Order the bins so each contiguous run gets a mix of lengths.
+
+    The bins are ranked by ``L``, longest first. Rank ``r`` goes to run
+    ``r % n_runs``, like dealing cards, and the runs are concatenated.
+
+    Parameters
+    ----------
+    lengths : (nf,) ndarray
+        Segment length of each bin.
+    n_runs : int
+        Number of runs, normally the Numba thread count.
+
+    Returns
+    -------
+    (nf,) ndarray
+        A permutation of ``range(nf)``.
+    """
+    nf = int(lengths.shape[0])
+    runs = max(1, min(int(n_runs), nf))
+    ranked = np.argsort(-lengths, kind="stable")
+    return np.ascontiguousarray(
+        np.concatenate([ranked[r::runs] for r in range(runs)]), dtype=np.int64
+    )
+
+
+def _plan_kaiser_stats(
+    x1: np.ndarray,
+    x2: np.ndarray | None,
+    lengths: ArrayLike,
+    freqs: ArrayLike,
+    starts: list,
+    fs: float,
+    order: int,
+    beta: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Bin statistics of a whole plan with the Kaiser window, in one call.
+
+    Each bin uses ``np.kaiser(L + 1, beta)[:-1]`` and the frequency
+    ``omega = 2 pi f / fs``. The returned values equal, bin by bin, those of
+    ``np.kaiser``, ``np.sum``, ``_bin_stats``, and ``_overlap_dof`` with
+    Numba on. One-sided scaling is not applied. Cross-spectra use
+    ``Pxy = X * conj(Y)``.
+
+    Parameters
+    ----------
+    x1 : (N,) ndarray
+        First series.
+    x2 : (N,) ndarray or None
+        Second series. ``None`` computes auto-spectra of ``x1``.
+    lengths : (nf,) array-like
+        Segment length ``L`` of each bin.
+    freqs : (nf,) array-like
+        Frequency of each bin in Hz.
+    starts : list of ndarray
+        Segment starts of each bin.
+    fs : float
+        Sampling frequency in Hz.
+    order : int
+        Detrend order: -1 window only, 0 mean removal, 1 or 2 polynomial.
+    beta : float
+        Kaiser shape parameter, ``alpha * pi``.
+
+    Returns
+    -------
+    stats : (nf, 5) ndarray
+        ``MXX``, ``MYY``, ``mu_r``, ``mu_i``, ``M2`` per bin.
+    S1, S2 : (nf,) ndarray
+        Sum of ``w`` and sum of ``w**2`` per bin.
+    nu : (nf,) ndarray
+        Equivalent degrees of freedom per bin.
+
+    Raises
+    ------
+    RuntimeError
+        If Numba or NumPy's ``i0`` tables are unavailable.
+    ValueError
+        If ``order`` is unsupported, the inputs disagree in length, or a
+        segment start is outside ``0 <= start <= N - L``.
+    """
+    if not _plan_kernel_enabled():
+        raise RuntimeError("The plan-wide Kaiser kernel needs Numba and NumPy's i0.")
+    if order not in (-1, 0, 1, 2):
+        raise ValueError(f"Unsupported detrend order: {order}.")
+
+    from numba import get_num_threads
+
+    x1 = np.ascontiguousarray(x1, dtype=np.float64)
+    N = int(x1.shape[0])
+    cross = x2 is not None
+    x2 = np.ascontiguousarray(x2, dtype=np.float64) if cross else x1
+    if x2.shape[0] != N:
+        raise ValueError("x1 and x2 must have the same length.")
+
+    lengths = np.ascontiguousarray(lengths, dtype=np.int64)
+    nf = int(lengths.shape[0])
+    stats = np.empty((nf, 5), dtype=np.float64)
+    s1 = np.empty(nf, dtype=np.float64)
+    s2 = np.empty(nf, dtype=np.float64)
+    nu = np.empty(nf, dtype=np.float64)
+    if nf == 0:
+        return stats, s1, s2, nu
+    if len(starts) != nf:
+        raise ValueError("starts must hold one array per bin.")
+
+    per_bin = [np.asarray(d, dtype=np.int64).ravel() for d in starts]
+    counts = np.array([d.shape[0] for d in per_bin], dtype=np.int64)
+    offsets = np.zeros(nf + 1, dtype=np.int64)
+    np.cumsum(counts, out=offsets[1:])
+    starts_flat = np.ascontiguousarray(np.concatenate(per_bin), dtype=np.int64)
+    if (lengths < 1).any():
+        raise ValueError("Every segment length must be at least 1.")
+    bad = (starts_flat < 0) | (starts_flat > np.repeat(N - lengths, counts))
+    if bad.any():
+        b = int(np.searchsorted(offsets, int(np.argmax(bad)), side="right") - 1)
+        raise ValueError(
+            f"D[{b}] contains out-of-bounds starts for L={int(lengths[b])}, N={N}."
+        )
+
+    omegas = 2.0 * np.pi * np.asarray(freqs, dtype=np.float64) / float(fs)
+    omegas = np.ascontiguousarray(omegas)
+
+    q_offsets = np.zeros(nf + 1, dtype=np.int64)
+    if order in (1, 2):
+        n_basis = order + 1
+        np.cumsum(lengths * n_basis, out=q_offsets[1:])
+        q_flat = np.empty(int(q_offsets[-1]), dtype=np.float64)
+        first: dict = {}
+        for b in range(nf):
+            L = int(lengths[b])
+            lo, hi = int(q_offsets[b]), int(q_offsets[b + 1])
+            src = first.get(L)
+            if src is None:
+                q_flat[lo:hi] = _build_Q(L, order).ravel()
+                first[L] = lo
+            else:
+                q_flat[lo:hi] = q_flat[src : src + hi - lo]
+    else:
+        n_basis = 0
+        q_flat = np.empty(0, dtype=np.float64)
+
+    a_coef, b_coef = _I0_TABLES
+    deal = _deal_bins(lengths, get_num_threads())
+    _plan_stats_kaiser_nb(
+        x1,
+        x2,
+        cross,
+        lengths,
+        omegas,
+        starts_flat,
+        offsets,
+        int(order),
+        q_flat,
+        q_offsets,
+        int(n_basis),
+        float(beta),
+        a_coef,
+        b_coef,
+        deal,
+        stats,
+        s1,
+        s2,
+        nu,
+    )
+    return stats, s1, s2, nu
