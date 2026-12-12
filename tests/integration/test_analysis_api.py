@@ -373,6 +373,22 @@ def test_invalid_input_shapes():
         SpectrumAnalyzer(np.zeros((3, 3)), fs=fs)  # 3x3 ambiguous
 
 
+@pytest.mark.parametrize("n_chan", [1, 2, 3])
+def test_missing_zero_leaves_the_input_unchanged(n_chan):
+    """``missing="zero"`` replaces the NaN in a copy.
+
+    A C-contiguous float64 input is the object ``self.data`` starts from,
+    so an in-place replacement would overwrite the caller's sample.
+    """
+    x = np.random.default_rng(0).standard_normal((n_chan, 4096)).squeeze()
+    x.reshape(n_chan, -1)[-1, 100] = np.nan
+    before = x.copy()
+    result = compute_spectrum(x, 200.0, Jdes=32, Kdes=20, missing="zero")
+    assert np.isnan(x.reshape(n_chan, -1)[-1, 100])
+    assert np.array_equal(x, before, equal_nan=True)
+    assert np.all(np.isfinite(result.Gxx))
+
+
 def test_plan_caching(rand_seed):
     fs = 100.0
     x = _white_noise(20000)

@@ -294,7 +294,9 @@ class SpectrumAnalyzer:
         """Apply ``missing`` to ``self.data``.
 
         ``"raise"`` rejects any non-finite sample. ``"zero"`` replaces
-        those samples with 0 and stores the count on ``n_replaced``.
+        those samples with 0 in a copy and stores the count on
+        ``n_replaced``. The caller's array is not modified, even when
+        ``self.data`` is the same object.
 
         Raises
         ------
@@ -318,7 +320,7 @@ class SpectrumAnalyzer:
             "Input data contains %s non-finite sample(s); replacing them with 0.",
             n_bad,
         )
-        np.nan_to_num(self.data, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+        self.data = np.nan_to_num(self.data, copy=True, nan=0.0, posinf=0.0, neginf=0.0)
         self.n_replaced = n_bad
 
     def _process_window_config(self) -> None:
