@@ -72,7 +72,10 @@ For each planned frequency `f`, segment length `L`, and start list `D`, the
 analyzer builds a window `w` of length `L` and calls `_bin_stats` at
 `omega = 2 π f / fs`. The kernel returns `BinStats`: mean powers `XX` and
 `YY`, mean cross-spectrum `XY`, and scatter `M2`. `_overlap_dof(w, starts)`
-stores `nu` on the same row.
+stores `nu` on the same row. With Numba on and the default Kaiser window,
+one call to `_plan_kaiser_stats` does this for every bin and returns the
+same `XX`, `YY`, `XY`, `M2`, `S1`, and `S2` bytes. See
+[bin-statistics.md](bin-statistics.md).
 
 Window sums, with `S1 = sum(w)` and `S2 = sum(w²)`, are stored as
 `S12 = S1²` and `S2`. The one-sided scaling is

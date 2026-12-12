@@ -14,8 +14,8 @@ densities.
 ## Scope
 
 In: the six Numba kernels (`_stats_*_auto` and `_stats_*_csd` for window-only,
-mean removal, and polynomial detrend), their `_np` fallbacks, `_build_Q`, and
-`BinStats`.
+mean removal, and polynomial detrend), their `_np` fallbacks, `_build_Q`,
+`BinStats`, and the plan-wide Kaiser kernel `_plan_kaiser_stats`.
 
 Out: choosing `L` and the starts, and multiplying by `2 / (fs * S2)`. Those
 live in [frequency-scheduling.md](frequency-scheduling.md) and
@@ -45,15 +45,56 @@ Detrend happens on the raw segment, then the window multiplies the residual:
 with columns `1`, `t`, and `t²` when `order == 2`, then a reduced QR. `Q` has
 shape `(L, order + 1)`. Only orders 1 and 2 are accepted.
 
-Numba kernels use `prange` over segments. `__init__.py` sets the Numba layer
-to `workqueue` and BLAS threads to 1. If Numba cannot be imported,
-`_NUMBA_ENABLED` is false and `_njit` is a no-op, so the Goertzel function
-bodies still run as Python.
+`__init__.py` sets the Numba layer to `workqueue` and BLAS threads to 1. If
+Numba cannot be imported, `_NUMBA_ENABLED` is false and `_njit` is a no-op,
+so the Goertzel function bodies still run as Python.
 
-`_bin_stats` is the dispatcher. It reads `_NUMBA_ENABLED` on every call, so
-assigning `speckit.core._NUMBA_ENABLED = False` selects the `_np` kernels for
-both `compute()` and `compute_single_bin`. `x2 is None` selects an
-auto-spectrum. Orders 1 and 2 require `Q`.
+`compute()` takes one of two paths. Both return the same bytes for `MXX`,
+`MYY`, `mu_r`, `mu_i`, `M2`, `S1`, and `S2`.
+
+- **Plan-wide Kaiser kernel.** With Numba on and the Kaiser window (the
+  default), `_lpsd_core` makes one call to `_plan_kaiser_stats`. Its `prange`
+  runs over the bins, not the segments. Each bin builds its window, `S1`,
+  `S2`, and `nu`, then runs the Goertzel recurrence on eight segments at a
+  time, or four segments of each channel for a cross-spectrum. The last
+  segments run one at a time. The bins are ranked by `L` and dealt across
+  the threads' contiguous runs, so the long windows land on different
+  threads. Results are written by bin index.
+- **Per-bin loop.** Every other window, and the NumPy path, loops over the
+  bins in Python. Each bin builds its window with `_window_powers` and calls
+  `_bin_stats`. The six Numba kernels use `prange` over segments.
+
+`_bin_stats` is the per-bin dispatcher. It reads `_NUMBA_ENABLED` on every
+call, so assigning `speckit.core._NUMBA_ENABLED = False` selects the `_np`
+kernels for both `compute()` and `compute_single_bin`. `compute()` checks
+the same flag before it chooses the plan-wide kernel, so that assignment
+also turns the plan-wide kernel off. `x2 is None` selects an auto-spectrum.
+Orders 1 and 2 require `Q`.
+
+The plan-wide kernel reproduces the per-bin bytes in three ways:
+
+- The window is `np.kaiser(L + 1, alpha * pi)[:-1]`. `_kaiser_fill` repeats
+  NumPy's `kaiser`, `i0`, and `_chbevl` one operation at a time, with
+  NumPy's coefficient tables `_i0A` and `_i0B`. It evaluates `i0` on half the
+  samples and uses `w[n] == w[L - n]` for the rest.
+- `S1` and `S2` are `np.sum(w)` and `np.sum(w * w)`. `_window_sums` adds in
+  NumPy's pairwise order: blocks of at most 128 samples, eight running sums
+  per block, and splits at `n // 2` rounded down to a multiple of 8.
+- The Goertzel helpers keep `fastmath=True` and the per-bin kernels'
+  expressions. Each helper forms `|X|²` and `X * conj(Y)` right after its
+  recurrence. Forming them from stored `re` and `im` lets LLVM fuse a
+  different multiply-add and changes the last bit.
+
+The window, sum, and `nu` helpers are compiled with `fastmath=False`. On Numba
+0.68.1 a helper with no `fastmath` argument takes the setting of whichever
+function compiles it first, so these helpers state it.
+
+`omega` is `2 π f / fs`, computed in NumPy for every bin. `Q` comes from
+`_build_Q`, called in Python for each length and packed into one array. The
+starts are checked against `0 <= start <= N - L` before the kernel runs,
+because Numba does not check array bounds. `compute_t` has no per-bin clock
+on this path. Every entry holds the kernel call's wall time divided by the
+number of bins.
 
 ## Algorithm
 
@@ -97,6 +138,15 @@ with `rho(d) = 0` for `d >= L`. No overlap gives `nu = 2 K`. The docstring
 cites Percival and Walden (1993), eq. 292b, for an even hop. The
 implementation uses the actual starts.
 
+With Numba on, `_overlap_dof` calls `_overlap_dof_nb`, the lag walk the
+plan-wide kernel also calls. Both paths compute each `rho(d)` with `np.dot`
+and add the distinct lags in ascending order. `np.dot` is the BLAS `ddot`.
+Its last bit can depend on where the window sits in memory, and the
+plan-wide kernel allocates its own windows. On the 1.0.3 lock series `nu`
+is unchanged. On the default plan a few rows differ from the per-bin `nu`,
+by at most `2.6e-16` relative: 6 of 189 rows at `N = 10 000`, and 11 of 267
+at `N = 100 000`.
+
 `M2` is the mean squared distance of the per-segment `(mu_r, mu_i)` samples
 from their mean, not a Welford update written as a running pair. The reduction
 matches that definition in both `_reduce_stats` and `_reduce_stats_nb`.
@@ -119,20 +169,54 @@ counter, so each test fails if the fallback did not run.
   mean-removal, and linear-detrend CSD kernels directly on a 3-sample delay,
   at `1e-12` relative.
 
+- `test_numpy_vs_numba_parity_default_window` and
+  `test_numpy_vs_numba_cross_parity_default_window` repeat the two parity
+  comparisons above with the default Kaiser window, at the same
+  tolerances. The Hann tests run the per-bin loop on both sides. These
+  compare the plan-wide kernel with the NumPy per-bin loop.
+
 `test_csd_phase_matches_scipy` runs the default path and compares
 transfer-function phase with `scipy.signal.csd`.
+
+`tests/integration/test_plan_kernel.py` compares the plan-wide kernel with
+the per-bin loop it replaces. On the 1.0.3 lock series, for every order and
+for one and two channels, `XX`, `YY`, `XY`, `M2`, `S12`, and `S2` must be
+equal under `np.array_equal`. A failure names the array behind a failing
+lock hash. One thread and the full pool must give the same bytes. On the
+default plan at `N = 100 000`, `nu` must match `_overlap_dof` to `1e-14`
+relative.
 
 `tests/unit/test_core.py` locks `_overlap_dof`. Non-overlapping starts give
 `2 K`, and `K` identical starts give 2. The periodic Hann at 50% overlap
 matches Percival and Walden's `nu ≈ 36 K / 19` at `rtol=1e-4`; the
 finite-`K` term is about `2.6e-5` at `K = 2000`. For evenly spaced starts
 under the default Kaiser window, the actual-start form equals eq. 292b.
+The same file checks the plan-wide helpers. The window must equal
+`np.kaiser(L + 1, beta)[:-1]` under `np.array_equal`. `S1` and `S2` must
+equal `np.sum`. Both checks cover `L` from 1 to 300 and the lengths 4095,
+4096, 4097, and 100003, for `psll` of 200 and 60. The Numba lag walk must
+match the NumPy body of `_overlap_dof` to `1e-14` relative.
+
+`tests/integration/test_estimator_contract.py` hashes `Gxx`, `Gxy`, and `nu`
+from release 1.0.3 on the default Kaiser path. That is the plan-wide kernel
+when Numba is on.
+
+`benchmarks/benchmark_plan_kernel.py` times `compute_spectrum` with the
+defaults on seeded white noise, and prints hashes of `Gxx`, `nu`, and
+`Gxy`. On the machine in `docs/handoffs/20261211n_plan-wide-kernel.md` the
+warmed time at `N = 1 000 000` went from 516 ms to 38 ms at `order = -1` and
+from 533 ms to 47 ms at `order = 0`.
 
 ## Key files
 
-- `speckit/core.py`
-- `speckit/analysis.py` — `_bin_stats` from `compute()` and `compute_single_bin`
+- `speckit/core.py` — kernels, `_bin_stats`, `_overlap_dof`, and
+  `_plan_kaiser_stats`
+- `speckit/analysis.py` — `_lpsd_core` chooses the plan-wide kernel or the
+  per-bin loop; `compute_single_bin` uses `_bin_stats`
 - `tests/integration/test_analysis_api.py`
+- `tests/integration/test_plan_kernel.py`
+- `tests/unit/test_core.py`
+- `benchmarks/benchmark_plan_kernel.py`
 - `notebooks/1.2_polynomial-detrend.ipynb`
 
 ## Related docs
@@ -155,3 +239,12 @@ small. `gxx_interval` uses that `nu` and inherits the same limits. The
 NumPy kernels no longer replace non-finite samples or coefficients with
 zero; a non-finite input stays non-finite in the returned statistic. The
 public policy is `missing` on `SpectrumAnalyzer`.
+
+Byte equality between the plan-wide kernel and the per-bin loop was
+measured on one machine (Apple M5 Ultra, NumPy 2.5.5, Numba 0.68.1). On
+another platform NumPy may compute `exp` with its own SIMD routine while
+Numba calls the C library. The window test would then fail in the last bit.
+The repository has no CI on a second platform.
+
+The plan-wide kernel takes about 5 s to compile on a cold Numba cache, once.
+Later processes load it from the cache.

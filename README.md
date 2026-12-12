@@ -134,7 +134,7 @@ SpecKit is designed for datasets with millions of samples. Performance comes fro
 
 1. **Numba JIT Kernels**  
    - Core bin-by-bin statistics are computed with hand-optimized Goertzel recurrences.
-   - Parallelized across segments using `numba.prange`.
+   - With the default Kaiser window, one Numba call computes every bin of the plan, parallel across bins with `numba.prange`. Other windows run bin by bin, parallel across segments.
 
 2. **Selective Detrending**  
    - Order = `-1`: windowing only. 
