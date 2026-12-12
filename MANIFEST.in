@@ -19,3 +19,6 @@ prune tests/__pycache__
 
 # Global ignores
 global-exclude *.py[cod] *.so *.dylib *.dll *.DS_Store
+
+# Local series are gitignored. graft would still copy them into the sdist.
+global-exclude *.npy *.npz

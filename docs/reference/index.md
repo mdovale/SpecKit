@@ -31,8 +31,12 @@ Out:
 
 ## Behavior and conventions
 
-`import speckit` exports `compute_spectrum`, `lpsd`, `compute_single_bin`,
-`SpectrumAnalyzer`, `SpectrumResult`, and `default_rc`. That import loads
+`import speckit` exports the estimator (`compute_spectrum`, `lpsd`,
+`compute_single_bin`, `SpectrumAnalyzer`, `SpectrumResult`), the plan
+(`SpectralPlan`), one bin's response (`BinResponse`), `default_rc`, and
+the reductions of that same one-sided mean (`spectral_matrix`,
+`residual_spectrum`, `whitening_matrix`, `shrunk_matrix`,
+`partial_coherence`). That import loads
 Matplotlib and applies `default_rc`. It does not import pandas, `control`,
 `py7zr`, SymPy, or `tqdm`. Numba is pinned to the workqueue layer, and BLAS
 threads are set to 1, in `speckit/__init__.py`. Required dependencies are

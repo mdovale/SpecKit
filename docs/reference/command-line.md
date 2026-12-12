@@ -24,7 +24,7 @@ does not load `speckit.cli` or `speckit.cli_view`.
 ## Behavior and conventions
 
 The script name is `speckit`. `python -m speckit` calls the same
-`main`. `speckit --version` prints `speckit 1.0.3`, read from the
+`main`. `speckit --version` prints `speckit 1.1.0`, read from the
 installed package metadata. If that metadata is missing it prints
 `speckit (version unknown)`.
 

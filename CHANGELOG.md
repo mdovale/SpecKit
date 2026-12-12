@@ -4,7 +4,7 @@ Notable changes to SpecKit. Versions follow semantic versioning. A change to
 the numbers a seeded generator or estimator returns is a behavioral change
 and gets at least a minor version bump.
 
-## Unreleased
+## 1.1.0 — 2026-12-12
 
 ### Changed (behavioral)
 
@@ -142,6 +142,11 @@ and gets at least a minor version bump.
   white noise. The public estimator is the one-sided Kaiser WOSA mean of
   `compute_spectrum`, stated in `docs/reference/spectral-contract.md`.
   See `docs/handoffs/20261212_narrow-2.0-claim.md`.
+- With Numba on, a Kaiser window computes every bin of the plan in one
+  call, parallel across bins. Other windows still run bin by bin. The
+  call returns the same `MXX`, `MYY`, `X * conj(Y)`, `M2`, `S1`, and
+  `S2` as the per-bin loop. On the 1.0.3 lock series, `Gxx`, `Gxy`,
+  and `nu` are unchanged.
 
 ### Fixed
 
