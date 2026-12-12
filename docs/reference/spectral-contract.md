@@ -16,12 +16,35 @@ statistics in `speckit/core.py`, the logarithmic plans in
 `speckit/schedulers.py`, the missing-sample policy, and
 `SpectrumResult.gxx_interval`.
 
-Out: debiasing, multitaper, robust averaging, and the N-channel matrix.
-`SpectralPlan`, the single-bin response, and optional segment coefficients
-are below. The single-length comparison in `speckit/plan_risk.py` is
-summarized with them. `SpectrumAnalyzer` keeps `vectorized_ltf_plan`.
-Debiasing, multitaper, and robust reduction stay in
-`docs/handoffs/20261024_speckit-2.0-blueprint.md`.
+The public estimator is that one-sided WOSA mean. `import speckit` exports
+the estimator (`compute_spectrum`, `SpectrumAnalyzer`, `SpectrumResult`),
+its plan (`SpectralPlan`), one bin's response (`BinResponse`), and
+reductions of the same WOSA spectral matrix (`spectral_matrix`,
+`residual_spectrum`, `whitening_matrix`, `shrunk_matrix`,
+`partial_coherence`). `SpectrumAnalyzer` keeps `vectorized_ltf_plan`. The
+decision is in `docs/handoffs/20261212_narrow-2.0-claim.md`.
+
+Out: any estimate that replaces that mean. The single-length search in
+`speckit/plan_risk.py`, the power-law fit in `speckit/debias.py`, the DPSS
+average in `speckit/multitaper.py`, and the robust level in
+`speckit/robust.py` are research comparisons. They are summarized below
+next to the numbers they lost or won. They are imported from their
+submodules and are not on `import speckit`. Each returns to the package
+only through a gated note:
+
+- the scheduler search: `docs/handoffs/20261212b_default-plan-risk.md`
+- a debias from a measured `Gxx`: `docs/handoffs/20261212c_debias-from-data.md`
+- the DPSS average of measured segments:
+  `docs/handoffs/20261212d_multitaper-on-samples.md`
+- the robust level: no gated note. A correction that changes its estimand
+  needs a new note, as `docs/handoffs/20261212_narrow-2.0-claim.md` states
+- the matrix claim: `docs/handoffs/20261212e_residual-point-estimate.md`
+  for the residual and `docs/handoffs/20261212f_partial-coherence-count.md`
+  for the count passed to `partial_coherence`
+
+The research bar for any wider claim stays in
+`docs/handoffs/20261024_speckit-2.0-blueprint.md`. No comparison below has
+met it.
 
 ## Estimand
 
@@ -104,7 +127,9 @@ each bin from the DFT of the window and from the overlap degrees of
 freedom, then tries one Hann length whose sample count stays within 5%
 of the default plan. `SpectrumAnalyzer` keeps `vectorized_ltf_plan`. On
 the 2–8 Hz pink example the single length has the higher average risk.
-The numbers are in `docs/handoffs/20261025_response-scheduler.md`.
+The numbers are in `docs/handoffs/20261025_response-scheduler.md`. The
+default plan itself has not been scored on that loss. That score is
+specified in `docs/handoffs/20261212b_default-plan-risk.md`.
 
 `compute_spectrum` is still that WOSA mean, with a Kaiser window
 (`psll = 200`) by default. The comparisons in the next three paragraphs
@@ -122,10 +147,13 @@ numbers are in `docs/handoffs/20261211m_review-findings.md`.
 each one on the plan rows inside a band. `fit_band` is a model check,
 not an estimator: it takes the true one-sided spectrum as a function,
 because the target and the weights both come from it, and it cannot be
-applied to a measured `Gxx`. It is exported because, on the frozen pink
-band, the independent-bin mean risk of that reconstruction (`5.00e-4`) is
-lower than the Hann WOSA mean (`1.29e-3`), and the power-law level at the
-half-bin tone's neighbor is below the raw window leakage. The pink and
+applied to a measured `Gxx`. On the frozen pink band, the independent-bin
+mean risk of that reconstruction (`5.00e-4`) is lower than the Hann WOSA
+mean (`1.29e-3`), and the power-law level at the half-bin tone's neighbor
+is below the raw window leakage. `fit_band` and `DebiasFit` are imported
+from `speckit.debias` and are not on `import speckit`, because a fit that
+needs the true spectrum is not an estimate from data. A fit to a measured
+`Gxx` is specified in `docs/handoffs/20261212c_debias-from-data.md`. The pink and
 white truths lie in the span of the basis, so the bias of the fit is zero
 there by construction. A flat level plus a Gaussian bump at 5 Hz, width
 0.3 Hz, has 7.43 times the Hann WOSA risk on the same band. Below 0.2 Hz
@@ -147,7 +175,9 @@ below the Hann leakage `1.79e-2`. The maintainer keeps the module out of
 the package export: the frozen plan is not the default plan, which uses
 overlap 0.7658, `order=0`, `Jdes = 500`, and `Kdes = 100`, and that plan
 has not been scored. The comparison is in
-`docs/handoffs/20261211b_dynamic-multitaper.md`.
+`docs/handoffs/20261211b_dynamic-multitaper.md`. A score on measured
+segments of the default plan is specified in
+`docs/handoffs/20261212d_multitaper-on-samples.md`.
 
 `speckit/robust.py` replaces the average of the Hann replicates with the
 median of means of groups of 16. The one-sided replicate is
@@ -158,8 +188,10 @@ mean and `6.22e-8` for the robust level, at 921067 segment-samples, so
 on clean noise the robust error is 2.3 times higher. With 20 impulses of
 amplitude 50 the errors are `5.80e-5` and `5.53e-7`, and the robust error
 is lower. The half-bin tone ratio is `1.000004`, above the midpoint of 1
-and `ln(2)`. The names are exported. The default estimator remains the
-Kaiser WOSA mean. The comparison is in
+and `ln(2)`. `robust_level`, `robust_band`, and `RobustBand` are imported
+from `speckit.robust` and are not on `import speckit`, because the robust
+error is higher on clean noise. The default estimator remains the Kaiser
+WOSA mean. The comparison is in
 `docs/handoffs/20261211c_robust-replicates.md`.
 
 `compute_spectrum` still returns `Gxx` for one channel and `Gxy` for
@@ -221,7 +253,8 @@ and `57/60`. SE is the nominal binomial value
 14.8 SE low and is rejected. Rows 12 and 40 reject none. No row
 selects an interval. `residual_spectrum` is still the uncorrected
 complement. The comparison is in
-`docs/handoffs/20261211k_residual-interval.md`.
+`docs/handoffs/20261211k_residual-interval.md`. The contract statement
+for that result is `docs/handoffs/20261212e_residual-point-estimate.md`.
 
 `Gxx` and `Gxy` are still the public one- and two-channel spectra.
 `whitening_matrix(spectral_matrix, K)` is the Hermitian positive-definite
@@ -290,7 +323,9 @@ at 10 channels with `K = 12` or 16. The paper's `K` counts independent
 replicates. Here `K` is the overlapped segment count. `partial_coherence`
 does not call `shrunk_matrix`. The checks are in
 `docs/handoffs/20261211i_partial-coherence.md` and
-`docs/handoffs/20261211m_review-findings.md`.
+`docs/handoffs/20261211m_review-findings.md`. A test that locks the count a
+plan passes in is specified in
+`docs/handoffs/20261212f_partial-coherence-count.md`.
 
 `residual_spectrum`, `whitening_matrix`, and `partial_coherence` raise
 for the whole call when one row is singular. The maintainer kept that
@@ -368,11 +403,15 @@ spectra, DC, and Nyquist are outside that claim.
 ## What this contract does not claim
 
 - A bias correction inside `compute_spectrum`. `fit_band` is a separate
-  reconstruction, described above.
+  reconstruction, described above, and it needs the true spectrum.
+- A debiased, multitaper, or robust level in place of the WOSA mean.
 - A leakage level from a line inside `compute_spectrum`.
+- A line test. No function computes Thomson's harmonic F statistic.
 - A covariance between frequency bins.
 - A stationarity test.
 - A coherence interval. `coh_dev` remains the Bendat formula.
+- A confidence interval for `residual_spectrum`. `gxx_interval` covers
+  `Gxx` only.
 - That `vectorized_ltf_plan` optimizes a declared risk.
 
 ## Numerical checks
@@ -456,9 +495,9 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/core.py` — kernels, `_overlap_dof`, `segment_coefficients`
 - `speckit/schedulers.py` — `vectorized_ltf_plan`, `ltf_plan`
 - `speckit/plan_risk.py` — predicted row risk; not a scheduler name
-- `speckit/debias.py` — `fit_band`, a model check that needs the true spectrum
-- `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays the Kaiser WOSA mean
-- `speckit/robust.py` — median of Hann group means; the public spectrum stays the Kaiser WOSA mean
+- `speckit/debias.py` — `fit_band`, a model check that needs the true spectrum; not on `import speckit`
+- `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays the Kaiser WOSA mean; not imported by `speckit`
+- `speckit/robust.py` — median of Hann group means; the public spectrum stays the Kaiser WOSA mean; not on `import speckit`
 - `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual; `whitening_matrix` is its Hermitian inverse square root; `shrunk_matrix` is the Hilbert-Schmidt plug-in; `partial_coherence` is the QLP partial coherence
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),

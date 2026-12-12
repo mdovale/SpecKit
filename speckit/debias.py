@@ -36,8 +36,10 @@
 #
 """Unblur a fixed frequency plan with three one-sided power laws.
 
-``import speckit`` exports ``fit_band`` and ``DebiasFit``.
-``SpectrumAnalyzer`` still returns its default WOSA mean from
+``fit_band`` and ``DebiasFit`` are imported from ``speckit.debias``.
+They are not on ``import speckit``, because the public estimator is the
+WOSA mean in ``docs/reference/spectral-contract.md``. ``SpectrumAnalyzer``
+still returns its default WOSA mean from
 ``vectorized_ltf_plan``, which uses a Kaiser window with ``psll = 200``.
 The formulas below are for ``order=-1`` and a Hann window, and the
 recorded comparisons are against the Hann WOSA mean that ``score_band``

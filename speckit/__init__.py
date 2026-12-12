@@ -49,7 +49,6 @@ from .analysis import (
     compute_spectrum,
     lpsd,
 )
-from .debias import DebiasFit, fit_band
 from .matrix import (
     partial_coherence,
     residual_spectrum,
@@ -60,24 +59,18 @@ from .matrix import (
 from .plan import SpectralPlan
 from .plotting import default_rc
 from .response import BinResponse
-from .robust import RobustBand, robust_band, robust_level
 
 __all__ = [
     "BinResponse",
-    "DebiasFit",
-    "RobustBand",
     "SpectralPlan",
     "SpectrumAnalyzer",
     "SpectrumResult",
     "compute_single_bin",
     "compute_spectrum",
     "default_rc",
-    "fit_band",
     "lpsd",
     "partial_coherence",
     "residual_spectrum",
-    "robust_band",
-    "robust_level",
     "shrunk_matrix",
     "spectral_matrix",
     "whitening_matrix",

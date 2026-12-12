@@ -36,8 +36,10 @@
 #
 """Median of Hann group means on the segments a plan already chose.
 
-``import speckit`` exports ``robust_level``, ``robust_band``, and
-``RobustBand``. ``SpectrumAnalyzer`` still returns its default WOSA mean
+``robust_level``, ``robust_band``, and ``RobustBand`` are imported from
+``speckit.robust``. They are not on ``import speckit``, because the
+public estimator is the WOSA mean in
+``docs/reference/spectral-contract.md``. ``SpectrumAnalyzer`` still returns its default WOSA mean
 from ``vectorized_ltf_plan``, which uses a Kaiser window with
 ``psll = 200``. The comparison here is against a Hann WOSA mean of the
 same replicates, not against that default. On the seeded white series

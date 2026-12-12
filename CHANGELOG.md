@@ -112,6 +112,17 @@ and gets at least a minor version bump.
   `docs/handoffs/20261211i_partial-coherence.md` and
   `docs/handoffs/20261211m_review-findings.md`.
 
+### Changed
+
+- `fit_band`, `DebiasFit`, `robust_level`, `robust_band`, and
+  `RobustBand` left the package export. They are imported from
+  `speckit.debias` and `speckit.robust`, and their numbers are
+  unchanged. `fit_band` is a model check that needs the true one-sided
+  spectrum. The robust level has 2.3 times the Hann WOSA error on clean
+  white noise. The public estimator is the one-sided Kaiser WOSA mean of
+  `compute_spectrum`, stated in `docs/reference/spectral-contract.md`.
+  See `docs/handoffs/20261212_narrow-2.0-claim.md`.
+
 ### Fixed
 
 - `missing="zero"` replaces non-finite samples in a copy. It previously

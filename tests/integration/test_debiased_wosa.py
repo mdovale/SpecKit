@@ -41,7 +41,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-import speckit
+import speckit.debias
 from speckit.debias import DebiasFit, ToneLeakage, fit_band, tone_continuum_leakage
 from speckit.plan_risk import score_band
 from speckit.schedulers import vectorized_ltf_plan
@@ -157,6 +157,13 @@ def test_tone_continuum_is_below_the_raw_leakage():
 
 
 def test_package_exports_the_fit():
-    """Both frozen gates passed, so ``fit_band`` is on the package."""
-    assert speckit.fit_band is fit_band
-    assert speckit.DebiasFit is DebiasFit
+    """``fit_band`` needs the true spectrum, so it stays off the package.
+
+    The name is importable from ``speckit.debias``. Re-export waits on
+    ``docs/handoffs/20261212c_debias-from-data.md``.
+    """
+    for name in ("fit_band", "DebiasFit"):
+        assert name not in speckit.__all__
+        assert not hasattr(speckit, name)
+    assert speckit.debias.fit_band is fit_band
+    assert speckit.debias.DebiasFit is DebiasFit

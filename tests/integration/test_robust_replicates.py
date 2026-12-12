@@ -38,10 +38,11 @@
 
 The plan is ``vectorized_ltf_plan``. The baseline is the mean of the
 same one-sided Hann replicates, ``order=-1``. The contaminated error is
-lower and the half-bin tone stays put, so ``import speckit`` exports
-the reduction. ``compute_spectrum`` still returns its default WOSA mean,
-which uses a Kaiser window with ``psll = 200``. That mean is not the
-baseline here.
+lower and the half-bin tone stays put. The clean error is 2.3 times
+higher, so the reduction is importable from ``speckit.robust`` and is
+not on the package. ``compute_spectrum`` still returns its default WOSA
+mean, which uses a Kaiser window with ``psll = 200``. That mean is not
+the baseline here.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-import speckit
+import speckit.robust
 from speckit.noise import white_noise
 from speckit.plan_risk import leaked_density
 from speckit.robust import (
@@ -185,8 +186,15 @@ def test_half_bin_tone_stays_with_the_wosa_level():
 
 
 def test_package_exports_the_robust_level():
-    """The win rule holds, and ``compute_spectrum`` is unchanged."""
+    """The robust names stay off the package; ``compute_spectrum`` is unchanged.
+
+    The names are importable from ``speckit.robust``. The public estimator
+    is the Kaiser WOSA mean in ``docs/reference/spectral-contract.md``.
+    """
     assert speckit.compute_spectrum.__module__ == "speckit.analysis"
-    assert speckit.robust_level is robust_level
-    assert speckit.robust_band is robust_band
-    assert speckit.RobustBand.__name__ == "RobustBand"
+    for name in ("robust_level", "robust_band", "RobustBand"):
+        assert name not in speckit.__all__
+        assert not hasattr(speckit, name)
+    assert speckit.robust.robust_level is robust_level
+    assert speckit.robust.robust_band is robust_band
+    assert speckit.robust.RobustBand.__name__ == "RobustBand"
