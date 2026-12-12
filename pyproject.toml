@@ -40,6 +40,9 @@ Homepage = "https://github.com/mdovale/SpecKit"
 Repository = "https://github.com/mdovale/SpecKit"
 Issues = "https://github.com/mdovale/SpecKit/issues"
 
+[project.scripts]
+speckit = "speckit.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["speckit*"]

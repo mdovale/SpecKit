@@ -104,6 +104,69 @@ plt.show()
 
 ---
 
+## Command line
+
+`speckit spectrum` reads a series and writes the one-sided spectrum.
+The terminal shows two blocks on one frequency axis. The first block is
+the plan: segment length `L`, and `K`, the number of segments averaged.
+The second block is the one-sided amplitude spectral density,
+`sqrt(Gxx)`. The archive stores the one-sided `Gxx`, and its arrays
+match `compute_spectrum`.
+
+```text
+speckit spectrum series.npy --fs 10 --out spectrum.npz
+```
+
+This is the picture for `white_noise(f_sample=10, psd=4, seed=0)` with
+`2**16` samples, at a width of 80 columns. The generator `psd` is
+two-sided. The curve on screen is one-sided.
+
+```text
+plan: L = segment length in samples, K = segments averaged
+   65536 |⠉⠉⠉⠉⠉⠉⠒⠒⠒⠒⠒⠒⠢⠤⠤⠤⠤⣀⣀⣀⣀                                                 
+   10000 |                     ⠉⠉⠉⠉⠑⠒⠒⠒⠒⠢⠤⠤⠤⠤⣀⣀⣀⣀⡀                              
+         |                                       ⠈⠉⠉⠉⠉⠓⠒⠒⠦⠤⢤⣀⣀⡀        ⣀⣀⣠⠤⠴⠒⠒ K
+    1000 |                                                    ⣉⣉⡷⠶⠶⠶⠶⣉⣉⡁        
+     100 |                                        ⣀⣀⣀⣀⡠⠤⠤⠔⠒⠚⠉⠉         ⠈⠉⠙⠒⠒⠤⠤ L
+         |                       ⢀⣀⣀⣀⠤⠤⠤⠤⠖⠒⠒⠒⠊⠉⠉⠉⠉                              
+      10 |           ⣀⣀⣀⠤⠤⠤⠒⠒⠒⠊⠉⠉⠁                                              
+       1 |⣀⣀⣀⣀⣀⡠⠔⠒⠊⠉⠉                                                           
+         +--------------------------------------------------------------------  
+                    0.001           0.01           0.1             1          Hz
+nf=255  f=[0.000152588, 4.92668] Hz  L=[97, 65536]  K median=203
+K=1 bins=2  L at bound=2  overlap=[0, 0.77201]
+window=kaiser psll=200  order=0  missing=raise  scheduler=vectorized_ltf
+work=67821955 segment-samples  threads=30
+plan sha256=b4159f935d4597b4fa8d8552d1786b435a29d19bf5cc8a991636e58ebcbecc66
+one-sided ASD = sqrt(Gxx), in input units per sqrt(Hz)
+    7.73 |                                                                      
+         |                                                                      
+         |                                                                      
+         |                   ⡠⠴⣀                                                
+         |               ⡰⠉⠉⠉   ⠉⡆    ⣠  ⢀⠎⢆⢀⢤⣀⢀   ⣴      ⢀                     
+         |              ⡰⠁       ⠘⡄⢀⠎⠉ ⠣⠊⠋  ⠉ ⠈⠋⣇⠦⣴⠁⠳⠼⠛⠻⠾⡖⠟⡞⠹⠲⠛⠞⠉⠲⠹⠛⠉⠙⠚⠙⠒⠚⠛⠛⠙⠋  
+         |             ⡰⠁         ⠈⠉            ⠈                               
+         |      ⢀⠤⠤⠤⠤⠒⠊⠁                                                        
+         |⠤⠤⠤⠤⠤⠊⠁                                                               
+         |                                                                      
+       1 |                                                                      
+   0.773 |                                                                      
+         +--------------------------------------------------------------------  
+                    0.001           0.01           0.1             1          Hz
+elapsed=0.08 s
+saved=spectrum.npz
+```
+
+The plan is drawn before the estimate returns. At the first bins `K`
+is 1, so the ASD there moves farther from the white level than it does
+where hundreds of segments are averaged. `--dry-run` draws the plan and
+prints its SHA-256 digest without calling the kernel. The first run on
+a machine compiles the kernels. `--missing zero` replaces non-finite
+samples with 0, which is the 1.0.3 behavior. The default is to refuse
+them.
+
+---
+
 ## API Overview
 
 ### Top-level entry point

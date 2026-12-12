@@ -17,6 +17,12 @@ and gets at least a minor version bump.
 
 ### Added
 
+- `speckit spectrum` reads a series and writes a one-sided archive
+  (`f`, `Gxx`, `nu`, `L`, `K`, and a `meta` record with the plan SHA-256
+  and the sample SHA-256). On a terminal it draws the frequency plan,
+  then the one-sided spectrum on the same frequency axis. `--dry-run`
+  draws the plan and prints its digest without calling the kernel.
+  `--missing zero` is the 1.0.3 replacement of non-finite samples with 0.
 - `fit_band` is a model check of three blurred power laws,
   `c0 + c1 / max(f, 0.2) + c2 / max(f, 0.2)**2`, on the rows of
   `vectorized_ltf_plan`. It takes the true one-sided spectrum as a
