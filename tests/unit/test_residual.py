@@ -38,9 +38,13 @@
 
 from __future__ import annotations
 
+import inspect
+
 import numpy as np
 import pytest
 
+import speckit
+import speckit.matrix
 from speckit.analysis import compute_spectrum
 from speckit.matrix import residual_spectrum
 from tests.integration.test_estimator_contract import _locked_series
@@ -135,3 +139,25 @@ def test_bad_shapes_are_rejected():
         residual_spectrum(block, np.array([0]))
     with pytest.raises(ValueError, match=r"trace"):
         residual_spectrum(np.zeros((1, 2, 2)), np.array([3]))
+
+
+def test_residual_is_a_point_estimate_with_no_interval():
+    """The package reports the residual and no interval for it.
+
+    The 60-seed coverages in ``tests/integration/test_residual_interval.py``
+    reject the ``nu`` interval at ``K = 3`` and separate no other rule, so
+    no ``residual_interval`` exists in ``speckit`` or ``speckit.matrix``.
+    ``residual_spectrum`` stays exported and returns one array.
+    """
+    assert "residual_spectrum" in speckit.__all__
+    assert speckit.residual_spectrum is residual_spectrum
+    assert "residual_interval" not in speckit.__all__
+    assert not hasattr(speckit, "residual_interval")
+    assert not hasattr(speckit.matrix, "residual_interval")
+    functions = dict(inspect.getmembers(speckit.matrix, inspect.isfunction))
+    assert "residual_interval" not in functions
+    assert not any("interval" in name for name in functions)
+    block = np.eye(3, dtype=np.complex128)
+    got = residual_spectrum(np.stack([block, block]), np.array([5, 5]))
+    assert isinstance(got, np.ndarray)
+    assert got.shape == (2,)

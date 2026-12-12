@@ -42,7 +42,7 @@ only through a gated note:
 - the robust level: no gated note. A correction that changes its estimand
   needs a new note, as `docs/handoffs/20261212_narrow-2.0-claim.md` states
 - the matrix claim: `docs/handoffs/20261212e_residual-point-estimate.md`
-  for the residual and `docs/handoffs/20261212f_partial-coherence-count.md`
+  for the residual, which stays a point estimate with no interval, and `docs/handoffs/20261212f_partial-coherence-count.md`
   for the count passed to `partial_coherence`
 
 The research bar for any wider claim stays in
@@ -332,8 +332,10 @@ and `57/60`. SE is the nominal binomial value
 14.8 SE low and is rejected. Rows 12 and 40 reject none. No row
 selects an interval. `residual_spectrum` is still the uncorrected
 complement. The comparison is in
-`docs/handoffs/20261211k_residual-interval.md`. The contract statement
-for that result is `docs/handoffs/20261212e_residual-point-estimate.md`.
+`docs/handoffs/20261211k_residual-interval.md`. The resulting statement,
+that the residual is a point estimate with no interval, is under
+**What this contract does not claim**. The record is
+`docs/handoffs/20261212e_residual-point-estimate.md`.
 
 `Gxx` and `Gxy` are still the public one- and two-channel spectra.
 `whitening_matrix(spectral_matrix, K)` is the Hermitian positive-definite
@@ -489,8 +491,17 @@ spectra, DC, and Nyquist are outside that claim.
 - A covariance between frequency bins.
 - A stationarity test.
 - A coherence interval. `coh_dev` remains the Bendat formula.
-- A confidence interval for `residual_spectrum`. `gxx_interval` covers
-  `Gxx` only.
+- A confidence interval for `residual_spectrum`. The residual is a point
+  estimate: at each frequency it is the Schur complement
+  `d - conj(c) @ solve(A, c)` of the one-sided spectral matrix, floored
+  at 0, with no bias factor. SpecKit reports no interval for it, and
+  `gxx_interval` covers `Gxx` only. The evidence is the 60-seed study
+  above (seeds `1000` to `1059`, `q = 2`). The 0.95 chi-square
+  coverages of `2 / fs` for degrees of freedom `nu`, `2(K - q)`, and
+  `nu - 2q` are `32/60`, `56/60`, and `57/60` at row 2 (`K = 3`),
+  `55/60`, `55/60`, and `56/60` at row 12 (`K = 17`), and `57/60`,
+  `56/60`, and `57/60` at row 40 (`K = 511`). Row 2 rejects the `nu`
+  interval. No row separates the other two rules, so none is selected.
 - That `vectorized_ltf_plan` optimizes a declared risk.
 
 ## Numerical checks
@@ -543,7 +554,8 @@ spectra, DC, and Nyquist are outside that claim.
   checks the 1.0.3 `Gxx` and `Gxy` hashes and the third channel against
   `segment_coefficients`.
 - `tests/unit/test_residual.py` checks the residual against `GyyRx` on the
-  lock pair and the refusal of three copies of one series.
+  lock pair and the refusal of three copies of one series. It checks that
+  neither `speckit` nor `speckit.matrix` has a `residual_interval`.
   `tests/integration/test_miso_residual.py` checks an exact linear
   dependence and prints the difference from
   `MISO_numeric_optimal_spectral_analysis`.
