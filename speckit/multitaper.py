@@ -45,12 +45,21 @@ DPSS mean risk ``2.211e-3`` is above the Hann ``1.292e-3``. On the 8–64 Hz
 white band it is ``1.946e-8`` against ``3.501e-8``. Scored with the
 default Kaiser window on the same rows, the WOSA risks are ``5.474e-3``
 (pink) and ``3.340e-8`` (white), so the DPSS average is lower on both
-bands. The module stays unexported because that plan is not the default
-plan: the default overlap is 0.7658, the default detrend is ``order=0``,
-and the defaults are ``Jdes = 500`` and ``Kdes = 100``. The half-bin tone
-is lower than the Hann leakage. The comparison is in
-``docs/handoffs/20261211b_dynamic-multitaper.md`` and
+bands. The half-bin tone is lower than the Hann leakage. The comparison is
+in ``docs/handoffs/20261211b_dynamic-multitaper.md`` and
 ``docs/handoffs/20261211m_review-findings.md``.
+
+``multitaper_band`` averages the tapered periodograms of a measured series
+on the plan ``compute_spectrum`` runs: overlap 0.7658, ``order=0``,
+``Jdes = 500``, ``Kdes = 100``. Both estimates read the same segments. On
+seeds 0 to 49 the mean band error ``(level - G)**2`` of the DPSS average is
+1.047 times the Kaiser WOSA error on the 8–64 Hz white band and 1.009 times
+on the 2–8 Hz pink band. The frozen-plan win does not carry over, so the
+module stays unexported. The record is
+``docs/handoffs/20261212d_multitaper-on-samples.md``.
+
+The tapers are averaged with equal weights. This module does not claim
+Thomson's harmonic F test, and no function in it tests for a line.
 
 Each row of length ``L`` uses ``M = 3`` discrete prolate spheroidal
 sequences. ``NW = 2`` is the time-bandwidth product, and
@@ -82,17 +91,20 @@ real, so ``|rho|**2`` is ``rho**2``. One taper gives
 ``Var = 2 * G**2 / nu`` with ``nu`` from ``_overlap_dof``. Segments that
 do not overlap, and tapers with ``rho_ab(0) = 1`` on the diagonal and
 ``0`` off it, give ``Var = G**2 / (M * K)``. Overlapped rows keep the
-double sum. The formulas are for ``order=-1``.
+double sum. The expected-risk formulas are for ``order=-1``. The sample
+average accepts ``order=-1`` and ``order=0``, and its detrend is the one
+``segment_coefficients`` applies.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict
+from typing import Any, Dict, Optional
 
 import numpy as np
 from scipy.signal.windows import dpss
 
+from speckit.core import segment_coefficients
 from speckit.plan_risk import BandScore, Spectrum, leaked_density, predicted_means
 
 # Time-bandwidth product. The taper count is floor(2 * NW - 1).
@@ -115,6 +127,38 @@ class MultitaperRow:
     risk: float
     nu: float
     truth: float
+
+
+@dataclass(frozen=True)
+class MultitaperBand:
+    """DPSS average of measured segments on the plan rows of one band.
+
+    ``f`` holds the plan frequencies inside the band, inclusive. ``level``
+    is the one-sided mean of the ``M`` tapered periodograms over the
+    ``K`` segments of each row, on the scale of ``Gxx``. ``segment_samples``
+    sums ``K * L`` over the band and is not multiplied by ``M``.
+    """
+
+    f: np.ndarray
+    level: np.ndarray
+    segment_samples: int
+    n_bins: int
+
+    def squared_error(self, spectrum: Spectrum) -> float:
+        """Mean of ``(level - G(f))**2`` over the band.
+
+        Parameters
+        ----------
+        spectrum : callable
+            True one-sided spectrum ``G(f)`` at a vector of frequencies.
+
+        Returns
+        -------
+        float
+            Unweighted mean over the plan frequencies in ``f``.
+        """
+        truth = _spectrum_at(spectrum, self.f)
+        return float(np.mean((self.level - truth) ** 2))
 
 
 def _require_order(order: int) -> None:
@@ -572,4 +616,166 @@ def score_multitaper(
         olap=olap_out,
         f=kept_f,
         risks=risks,
+    )
+
+
+def _require_sample_order(order: int) -> None:
+    if int(order) not in (-1, 0):
+        raise ValueError(
+            "The DPSS average of samples is implemented for order=-1 and "
+            f"order=0. Got order={order!r}."
+        )
+
+
+def multitaper_level(
+    x: np.ndarray,
+    fs: float,
+    freq: float,
+    starts: np.ndarray,
+    length: int,
+    tapers: Optional[np.ndarray] = None,
+    *,
+    order: int = 0,
+) -> float:
+    """One-sided DPSS average of one series at one frequency.
+
+    For segment ``k`` and taper ``a``, ``segment_coefficients`` detrends
+    the segment, multiplies it by the taper, and returns
+
+        X_{k,a} = sum_n y_k[n] v_a[n] exp(-i omega n)
+
+    with ``omega = 2 pi freq / fs``. The one-sided periodogram is
+    ``p_{k,a} = 2 * |X_{k,a}|**2 / (fs * S2_a)``, with ``S2_a`` the sum
+    of squares of taper ``a``. The level is the ordinary mean of
+    ``p_{k,a}`` over every taper and segment. One taper equal to the
+    analysis window returns ``Gxx`` of that row. The weights are equal
+    and not adapted. This function does not claim Thomson's harmonic F
+    test.
+
+    Parameters
+    ----------
+    x : (N,) ndarray
+        Real series.
+    fs : float
+        Sampling frequency in Hz. Must be positive.
+    freq : float
+        Analysis frequency in Hz. Must be finite and non-negative.
+    starts : (K,) ndarray
+        Segment start indices.
+    length : int
+        Segment length ``L``.
+    tapers : (M, L) ndarray or (L,) ndarray, optional
+        Real tapers. Defaults to ``dpss_tapers(length)``.
+    order : int, optional
+        Detrend order, ``-1`` (window only) or ``0`` (mean removal).
+        Defaults to ``0``, the ``SpectrumAnalyzer`` default.
+
+    Returns
+    -------
+    float
+        One-sided level, on the scale of ``Gxx``.
+
+    Raises
+    ------
+    ValueError
+        If ``order`` is not ``-1`` or ``0``, the series or the starts are
+        not 1D, ``fs`` is not positive, ``freq`` is not a finite
+        non-negative value, or the tapers are not ``L`` samples long.
+    """
+    _require_sample_order(order)
+    series = np.asarray(x, dtype=np.float64)
+    if series.ndim != 1:
+        raise ValueError("x must be a 1D series.")
+    if not np.isfinite(fs) or float(fs) <= 0.0:
+        raise ValueError(f"fs must be a positive finite float, got {fs!r}.")
+    if not np.isfinite(freq) or float(freq) < 0.0:
+        raise ValueError(f"freq must be a finite, non-negative float, got {freq!r}.")
+    indexed = np.asarray(starts, dtype=np.int64)
+    if indexed.ndim != 1 or indexed.size < 1:
+        raise ValueError("starts must be a non-empty 1D array of segment indices.")
+    length = int(length)
+    samples = dpss_tapers(length) if tapers is None else _as_tapers(tapers)
+    if samples.shape[1] != length:
+        raise ValueError(
+            f"tapers have {samples.shape[1]} samples, expected L={length}."
+        )
+    omega = 2.0 * np.pi * float(freq) / float(fs)
+    total = 0.0
+    for taper in samples:
+        weights = np.ascontiguousarray(taper)
+        coefficients, _ = segment_coefficients(
+            series, None, indexed, length, weights, omega, int(order)
+        )
+        s2 = float(np.dot(weights, weights))
+        total += float(np.mean(2.0 * np.abs(coefficients) ** 2 / (float(fs) * s2)))
+    return total / float(samples.shape[0])
+
+
+def multitaper_band(
+    x: np.ndarray,
+    fs: float,
+    plan: Dict[str, Any],
+    f_min: float,
+    f_max: float,
+    *,
+    order: int = 0,
+) -> MultitaperBand:
+    """DPSS average of one series at each plan frequency in a band.
+
+    The plan is used as stored. Each row keeps its ``L`` and its ``D``
+    starts, so the average reuses the segments ``compute_spectrum`` reads
+    on that plan. Every row uses ``dpss_tapers(L)``, ``NW = 2`` and
+    ``M = 3``. Frequencies outside ``[f_min, f_max]`` are left out. This
+    function does not claim Thomson's harmonic F test.
+
+    Parameters
+    ----------
+    x : (N,) ndarray
+        Real series.
+    fs : float
+        Sampling frequency in Hz.
+    plan : dict
+        Scheduler output with ``f``, ``L``, and ``D``.
+    f_min, f_max : float
+        Inclusive band in Hz.
+    order : int, optional
+        Detrend order, ``-1`` or ``0``. Defaults to ``0``.
+
+    Returns
+    -------
+    MultitaperBand
+        One-sided levels at the plan frequencies in the band, and the
+        segment-sample total of those rows.
+
+    Raises
+    ------
+    ValueError
+        If ``order`` is not ``-1`` or ``0``, or the band contains no plan
+        frequency. See also ``multitaper_level``.
+    """
+    _require_sample_order(order)
+    freqs = np.asarray(plan["f"], dtype=np.float64)
+    lengths = np.asarray(plan["L"], dtype=np.int64)
+    keep = np.flatnonzero((freqs >= f_min) & (freqs <= f_max))
+    if keep.size == 0:
+        raise ValueError(f"no plan frequency lies in [{f_min}, {f_max}].")
+    levels = np.empty(keep.size, dtype=np.float64)
+    samples = 0
+    windows: Dict[int, np.ndarray] = {}
+    for row, index in enumerate(keep.tolist()):
+        length = int(lengths[index])
+        tapers = windows.get(length)
+        if tapers is None:
+            tapers = dpss_tapers(length)
+            windows[length] = tapers
+        starts = np.asarray(plan["D"][index], dtype=np.int64)
+        levels[row] = multitaper_level(
+            x, fs, float(freqs[index]), starts, length, tapers, order=order
+        )
+        samples += int(starts.size) * length
+    return MultitaperBand(
+        f=freqs[keep].copy(),
+        level=levels,
+        segment_samples=int(samples),
+        n_bins=int(keep.size),
     )

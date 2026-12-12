@@ -36,7 +36,9 @@ only through a gated note:
 - a debias from a measured `Gxx`: `docs/handoffs/20261212c_debias-from-data.md`.
   The fit was built and lost on the bump, so it stays off the package
 - the DPSS average of measured segments:
-  `docs/handoffs/20261212d_multitaper-on-samples.md`
+  `docs/handoffs/20261212d_multitaper-on-samples.md`. The average was
+  built and has the higher mean error on the default plan, so it stays
+  off the package
 - the robust level: no gated note. A correction that changes its estimand
   needs a new note, as `docs/handoffs/20261212_narrow-2.0-claim.md` states
 - the matrix claim: `docs/handoffs/20261212e_residual-point-estimate.md`
@@ -221,13 +223,40 @@ reduces to `_overlap_dof`. On the 2–8 Hz pink band the mean risk is
 Kaiser mean's `5.474e-3`, at the same 784599 segment-samples. On the
 8–64 Hz white band it is `1.946e-8`, below both `3.501e-8` (Hann) and
 `3.340e-8` (Kaiser). The half-bin tone's squared level is `6.49e-3`,
-below the Hann leakage `1.79e-2`. The maintainer keeps the module out of
-the package export: the frozen plan is not the default plan, which uses
-overlap 0.7658, `order=0`, `Jdes = 500`, and `Kdes = 100`, and that plan
-has not been scored. The comparison is in
-`docs/handoffs/20261211b_dynamic-multitaper.md`. A score on measured
-segments of the default plan is specified in
-`docs/handoffs/20261212d_multitaper-on-samples.md`.
+below the Hann leakage `1.79e-2`. The comparison is in
+`docs/handoffs/20261211b_dynamic-multitaper.md`.
+
+`multitaper_band(x, fs, plan, f_min, f_max)` averages the same three
+tapers on a measured series. For each plan row it detrends every segment
+with `segment_coefficients`, multiplies by each taper, and averages
+`2 * |X|**2 / (fs * S2_a)` over tapers and segments. The level is on the
+scale of `Gxx`, and it takes no spectrum callable. It was scored against
+`compute_spectrum` on the default plan, with the Kaiser window
+(`psll = 200`), overlap 0.7658, `order=0`, `Jdes = 500`, and
+`Kdes = 100`. Both levels read the same rows. The error of each level is
+the band mean of `(level - G)**2`.
+
+- White 8–64 Hz, `fs = 256`, `N = 256 * 200`, 102 rows, 22088401
+  segment-samples. On seed 20261212 the DPSS error is `2.713e-7` and the
+  Kaiser error is `2.373e-7`.
+- Pink 2–8 Hz, `G = 2/max(f, 0.2)`, `fs = 256`, `N = 2**16`, 60 rows,
+  16259307 segment-samples. On seed 20261212 the errors are `5.222e-3`
+  (DPSS) and `5.948e-3` (Kaiser).
+- Over seeds 0 to 49, the mean errors are `2.141e-7` against `2.046e-7`
+  on white, a ratio of 1.047, with DPSS lower on 12 seeds. On pink they
+  are `4.564e-3` against `4.522e-3`, a ratio of 1.009, with DPSS lower
+  on 24 seeds. The single-seed pink ordering is therefore not a win.
+- A unit cosine half a bin above the default-plan bin nearest 8 Hz
+  (`fs = 64`, `N = 64 * 32`, `L = 221`). The next row has `L = 217` and
+  37 segments, 8029 segment-samples. Its squared Kaiser `Gxx` is `0.289`,
+  and its squared DPSS level is `0.223`. This is a leakage level, not a
+  detection probability.
+
+On the frozen plan the DPSS average beat the Kaiser mean on both bands. On
+the default plan it does not. The maintainer keeps `speckit.multitaper`
+out of the package export, and `import speckit` does not load it. The
+average uses equal weights and does not claim Thomson's harmonic F test.
+The record is `docs/handoffs/20261212d_multitaper-on-samples.md`.
 
 `speckit/robust.py` replaces the average of the Hann replicates with the
 median of means of groups of 16. The one-sided replicate is
@@ -494,10 +523,16 @@ spectra, DC, and Nyquist are outside that claim.
   standard deviations of the 100-seed scatter. On the bump the fit must
   lose on one seed and on all of seeds 0 to 99.
 - `tests/unit/test_multitaper.py` checks the flat identity, the one-taper
-  reduction to `_overlap_dof`, and the no-overlap variance.
+  reduction to `_overlap_dof`, and the no-overlap variance. It checks that
+  one Hann taper on one segment at `order=0` returns `Gxx`, on both kernel
+  families and against `tests/direct_dft_oracle.py`, at the direct-DFT
+  tolerance carried through `2 * |X|**2 / (fs * S2)`.
   `tests/integration/test_multitaper.py` scores the DPSS average against
   the Hann and the default Kaiser `score_band` on the white and pink
-  bands, and against the Hann leakage on the half-bin case.
+  bands, and against the Hann leakage on the half-bin case. It locks the
+  default-plan sample errors on seed 20261212, the 50-seed means, the
+  half-bin tone levels, and that `import speckit` leaves the module
+  unloaded.
 - `tests/unit/test_robust.py` checks that identical replicates return
   themselves and that 200 no-overlap trials land on the gamma median.
   `tests/integration/test_robust_replicates.py` scores the robust level
@@ -556,7 +591,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/schedulers.py` — `vectorized_ltf_plan`, `ltf_plan`
 - `speckit/plan_risk.py` — predicted row risk; not a scheduler name
 - `speckit/debias.py` — `fit_band`, a model check that needs the true spectrum; not on `import speckit`
-- `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays the Kaiser WOSA mean; not imported by `speckit`
+- `speckit/multitaper.py` — DPSS average on a fixed plan, as an expected risk and on measured segments; the public mean stays the Kaiser WOSA mean; not imported by `speckit`
 - `speckit/robust.py` — median of Hann group means; the public spectrum stays the Kaiser WOSA mean; not on `import speckit`
 - `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual; `whitening_matrix` is its Hermitian inverse square root; `shrunk_matrix` is the Hilbert-Schmidt plug-in; `partial_coherence` is the QLP partial coherence
 - `tests/direct_dft_oracle.py`

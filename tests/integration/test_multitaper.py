@@ -34,32 +34,42 @@
 # export authority as may be required before exporting such information to
 # foreign countries or providing access to foreign persons.
 #
-"""Compare the DPSS average with the Hann WOSA mean on frozen plans.
+"""Compare the DPSS average with the WOSA mean on frozen and default plans.
 
-The plan is ``vectorized_ltf_plan``. The baseline is ``score_band``
-with a Hann window and ``order=-1``. ``compute_spectrum`` defaults to a
-Kaiser window with ``psll = 200``, so the default-window risks on the same
-rows are recorded too. The DPSS average loses to the Hann mean on the pink
-band and beats the default Kaiser mean on both bands. The module stays
-unexported because the frozen plan is not the default plan.
+The first three tests score expected risks from a known spectrum. The plan
+is ``vectorized_ltf_plan``. The baseline is ``score_band`` with a Hann
+window and ``order=-1``. ``compute_spectrum`` defaults to a Kaiser window
+with ``psll = 200``, so the default-window risks on the same rows are
+recorded too. On those frozen plans the DPSS average loses to the Hann mean
+on the pink band and beats the default Kaiser mean on both bands.
+
+The sample tests run ``multitaper_band`` and ``compute_spectrum`` on the
+same seeded series and the default plan. Over seeds 0 to 49 the DPSS band
+error is higher than the Kaiser error on average, on white and on pink.
+The module stays unexported.
 """
 
 from __future__ import annotations
+
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 
 import speckit
+from speckit import compute_spectrum
 from speckit.multitaper import (
     N_TAPERS,
     NW,
     averaged_leakage,
     dpss_tapers,
+    multitaper_band,
     score_multitaper,
 )
 from speckit.plan_risk import leaked_density, score_band
 from speckit.schedulers import vectorized_ltf_plan
-from speckit.utils import kaiser_alpha
+from speckit.utils import kaiser_alpha, kaiser_rov
 
 _SCHEDULER = {
     "olap": 0.5,
@@ -86,6 +96,49 @@ def _pink(freq: np.ndarray) -> np.ndarray:
 def _default_kaiser(length: int) -> np.ndarray:
     """The window ``SpectrumAnalyzer`` resolves by default, ``psll = 200``."""
     return np.kaiser(length + 1, kaiser_alpha(200.0) * np.pi)[:-1]
+
+
+def _default_plan(n: int, fs: float) -> dict:
+    """The plan ``compute_spectrum`` uses with no options.
+
+    ``vectorized_ltf_plan`` at ``Jdes = 500``, ``Kdes = 100``, ``bmin = 1``,
+    ``Lmin = 1``, and overlap ``kaiser_rov(kaiser_alpha(200))``, about 0.7658.
+    """
+    olap = kaiser_rov(kaiser_alpha(200))
+    return vectorized_ltf_plan(
+        N=n, fs=fs, olap=olap, bmin=1.0, Lmin=1, Jdes=500, Kdes=100
+    )
+
+
+def _gaussian_series(spectrum, n: int, fs: float, seed: int) -> np.ndarray:
+    """Gaussian series whose one-sided spectrum is ``spectrum`` on the N-point grid.
+
+    Seeded white noise of unit variance has the two-sided level ``1/fs``.
+    Each DFT coefficient is multiplied by ``sqrt(fs * G(|f_k|) / 2)``, so
+    the one-sided level becomes ``G``.
+    """
+    white = np.random.default_rng(seed).standard_normal(n)
+    grid = np.abs(np.fft.fftfreq(n, d=1.0 / fs))
+    gain = np.sqrt(fs * spectrum(grid) / 2.0)
+    return np.fft.ifft(np.fft.fft(white) * gain).real
+
+
+def _sample_errors(series: np.ndarray, fs: float, spectrum, f_min, f_max) -> tuple:
+    """Band errors of the DPSS average and of ``compute_spectrum``, same rows.
+
+    Each error is the mean of ``(level - G)**2`` over the default-plan
+    frequencies in the band. ``compute_spectrum`` runs with no options:
+    Kaiser ``psll = 200``, ``order = 0``.
+    """
+    plan = _default_plan(series.size, fs)
+    result = compute_spectrum(series, fs)
+    assert np.array_equal(result.f, plan["f"])
+    assert np.array_equal(result.K, plan["K"])
+    band = multitaper_band(series, fs, plan, f_min, f_max, order=0)
+    keep = (result.f >= f_min) & (result.f <= f_max)
+    assert np.array_equal(result.f[keep], band.f)
+    wosa_error = float(np.mean((result.Gxx[keep] - spectrum(band.f)) ** 2))
+    return band, band.squared_error(spectrum), wosa_error
 
 
 def test_white_multitaper_risk_on_the_frozen_plan():
@@ -191,15 +244,145 @@ def test_half_bin_tone_reports_the_averaged_taper_level():
     print(f"M = {N_TAPERS}")
 
 
+def test_default_plan_white_samples():
+    """White band 8–64 Hz, ``fs = 256``, ``N = 256 * 200``, seed 20261212.
+
+    Unit-variance Gaussian noise, so ``G = 2/fs``. The default plan has
+    overlap 0.7658, ``order = 0``, ``Jdes = 500``, and ``Kdes = 100``.
+    Both levels read the same 102 rows and 22088401 segment-samples. The
+    DPSS band error is ``2.713e-7``, above the Kaiser ``2.373e-7``.
+    """
+    fs = 256.0
+    level = 2.0 / fs
+    series = np.random.default_rng(20261212).standard_normal(256 * 200)
+    band, dpss_error, kaiser_error = _sample_errors(series, fs, _flat(level), 8.0, 64.0)
+    assert band.n_bins == 102
+    assert band.segment_samples == 22088401
+    assert dpss_error > kaiser_error
+    assert dpss_error == pytest.approx(2.7131633931620214e-7, rel=1e-9)
+    assert kaiser_error == pytest.approx(2.372941155611531e-7, rel=1e-9)
+
+
+def test_default_plan_pink_samples():
+    """Pink band 2–8 Hz, ``fs = 256``, ``N = 2**16``, ``G = 2/max(f, 0.2)``.
+
+    Seed 20261212, the default plan, 60 rows, 16259307 segment-samples.
+    On this seed the DPSS band error ``5.222e-3`` is below the Kaiser
+    ``5.948e-3``. Over seeds 0 to 49 it is lower on 24 seeds and higher
+    on average, so this seed is not a win.
+    """
+    fs = 256.0
+    series = _gaussian_series(_pink, 2**16, fs, 20261212)
+    band, dpss_error, kaiser_error = _sample_errors(series, fs, _pink, 2.0, 8.0)
+    assert band.n_bins == 60
+    assert band.segment_samples == 16259307
+    assert dpss_error < kaiser_error
+    assert dpss_error == pytest.approx(5.221768602067284e-3, rel=1e-9)
+    assert kaiser_error == pytest.approx(5.947872993467955e-3, rel=1e-9)
+
+
+@pytest.mark.slow
+def test_default_plan_errors_over_fifty_seeds():
+    """Seeds 0 to 49 of the white and pink series on the default plan.
+
+    The white mean band errors are ``2.141e-7`` (DPSS) and ``2.046e-7``
+    (Kaiser), a ratio of 1.047, and DPSS is lower on 12 seeds. The pink
+    means are ``4.564e-3`` and ``4.522e-3``, a ratio of 1.009, and DPSS is
+    lower on 24 seeds. The Kaiser white mean is near the predicted
+    default-plan risk ``2.057e-7`` in ``test_response_scheduler.py``.
+    """
+    fs = 256.0
+    cases = (
+        ("white", 256 * 200, 8.0, 64.0, _flat(2.0 / fs)),
+        ("pink", 2**16, 2.0, 8.0, _pink),
+    )
+    expected = {
+        "white": (2.141459625947106e-7, 2.0460139676576869e-7, 12),
+        "pink": (4.564114806922732e-3, 4.521621051497184e-3, 24),
+    }
+    for name, n, f_min, f_max, spectrum in cases:
+        dpss_errors = np.empty(50)
+        kaiser_errors = np.empty(50)
+        for seed in range(50):
+            if name == "white":
+                series = np.random.default_rng(seed).standard_normal(n)
+            else:
+                series = _gaussian_series(_pink, n, fs, seed)
+            _, dpss_errors[seed], kaiser_errors[seed] = _sample_errors(
+                series, fs, spectrum, f_min, f_max
+            )
+        dpss_mean, kaiser_mean, wins = expected[name]
+        assert np.mean(dpss_errors) > np.mean(kaiser_errors)
+        assert np.mean(dpss_errors) == pytest.approx(dpss_mean, rel=1e-9)
+        assert np.mean(kaiser_errors) == pytest.approx(kaiser_mean, rel=1e-9)
+        assert int(np.sum(dpss_errors < kaiser_errors)) == wins
+
+
+def test_default_plan_half_bin_tone_samples():
+    """A unit cosine halfway between two default-plan bins near 8 Hz.
+
+    ``fs = 64``, ``N = 64 * 32``. The bin nearest 8 Hz has ``L = 221``.
+    The cosine sits half of ``fs / 221`` above it. The next plan row has
+    its own length, ``L = 217``, and 37 segments, 8029 segment-samples.
+    On that row the squared Kaiser ``Gxx`` is ``0.289`` and the squared
+    DPSS level is ``0.223``. The predicted ``0.298`` in
+    ``test_response_scheduler.py`` uses the ``L = 221`` window at the
+    neighbor frequency, so the two numbers are not the same quantity.
+    """
+    fs = 64.0
+    n = 64 * 32
+    plan = _default_plan(n, fs)
+    freqs = np.asarray(plan["f"], dtype=np.float64)
+    lengths = np.asarray(plan["L"], dtype=np.int64)
+    index = int(np.argmin(np.abs(freqs - 8.0)))
+    resolution = fs / int(lengths[index])
+    assert int(lengths[index]) == 221
+    assert float(freqs[index + 1]) == pytest.approx(freqs[index] + resolution, rel=1e-9)
+    tone = float(freqs[index]) + 0.5 * resolution
+    series = np.cos(2.0 * np.pi * tone * np.arange(n) / fs)
+    result = compute_spectrum(series, fs)
+    assert np.array_equal(result.f, plan["f"])
+    neighbor = float(freqs[index + 1])
+    band = multitaper_band(series, fs, plan, neighbor, neighbor, order=0)
+    assert band.n_bins == 1
+    assert int(lengths[index + 1]) == 217
+    assert len(plan["D"][index + 1]) == 37
+    assert band.segment_samples == 8029
+    kaiser = float(result.Gxx[index + 1])
+    assert kaiser**2 == pytest.approx(0.2894609875910895, rel=1e-9)
+    assert float(band.level[0]) ** 2 == pytest.approx(0.22339715971674912, rel=1e-9)
+
+
 def test_package_leaves_the_multitaper_unexported():
     """The maintainer keeps the DPSS average out of ``speckit``.
 
-    It beats the default Kaiser mean on both frozen bands, but those bands
-    use overlap 0.5, ``order=-1``, ``Jdes = 48``, and ``Kdes = 40``. The
-    default call uses overlap 0.7658, ``order=0``, ``Jdes = 500``, and
-    ``Kdes = 100``, which no recorded comparison has scored.
+    It beats the default Kaiser mean on both frozen bands (overlap 0.5,
+    ``order=-1``, ``Jdes = 48``, ``Kdes = 40``). On measured segments of
+    the default plan (overlap 0.7658, ``order=0``, ``Jdes = 500``,
+    ``Kdes = 100``) its band error is higher on average over 50 seeds on
+    both bands. The module also does not claim Thomson's line test. A
+    fresh interpreter that runs ``import speckit`` does not load
+    ``speckit.multitaper``.
     """
     assert speckit.compute_spectrum.__name__ == "compute_spectrum"
-    assert not hasattr(speckit, "score_multitaper")
-    assert not hasattr(speckit, "dpss_tapers")
-    assert not hasattr(speckit, "MultitaperRow")
+    for name in (
+        "score_multitaper",
+        "dpss_tapers",
+        "MultitaperRow",
+        "multitaper_level",
+        "multitaper_band",
+        "MultitaperBand",
+    ):
+        assert name not in speckit.__all__
+        assert not hasattr(speckit, name)
+    loaded = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, speckit; print('speckit.multitaper' in sys.modules)",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert loaded.stdout.strip() == "False"

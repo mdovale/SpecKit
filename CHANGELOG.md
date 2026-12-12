@@ -39,6 +39,13 @@ and gets at least a minor version bump.
   measured WOSA mean's on all of seeds 0 to 99 (ratio of means 2.11), so
   it is not on `import speckit`. See
   `docs/handoffs/20261212c_debias-from-data.md`.
+- `speckit.multitaper.multitaper_band` averages three DPSS tapers
+  (`NW = 2`, `M = 3`) on the measured segments of a plan, after the
+  `segment_coefficients` detrend at `order=0`. On the default plan, over
+  seeds 0 to 49, its mean band error is 1.047 times the Kaiser WOSA error
+  on 8–64 Hz white noise and 1.009 times on 2–8 Hz pink noise, so it is
+  not on `import speckit`. It does not claim Thomson's harmonic F test.
+  See `docs/handoffs/20261212d_multitaper-on-samples.md`.
 - `SpectralPlan` is an immutable copy of a scheduler dict plus the window,
   detrend order, resolved overlap, missing-sample policy, and the one-sided
   `X*conj(Y)` convention. `SpectrumAnalyzer.plan()` still returns the dict.
