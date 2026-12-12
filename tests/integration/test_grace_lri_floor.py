@@ -100,6 +100,7 @@ def _median_asd(samples: np.ndarray, window):
     return float(np.median(level)), count
 
 
+@pytest.mark.slow
 def test_grace_lri_floor_rule():
     """Rectangular and Hann floors against the shared low-sidelobe level.
 

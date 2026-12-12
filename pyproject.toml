@@ -50,6 +50,9 @@ exclude = ["tests*", "notebooks*"]
 # tests/unit/test_multitaper.py and tests/integration/test_multitaper.py
 # would otherwise collide. importlib keeps each file's path.
 addopts = "--import-mode=importlib"
+markers = [
+    "slow: takes tens of seconds; deselect with -m 'not slow'",
+]
 
 [tool.ruff]
 line-length = 88
