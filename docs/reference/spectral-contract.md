@@ -42,8 +42,10 @@ only through a gated note:
 - the robust level: no gated note. A correction that changes its estimand
   needs a new note, as `docs/handoffs/20261212_narrow-2.0-claim.md` states
 - the matrix claim: `docs/handoffs/20261212e_residual-point-estimate.md`
-  for the residual, which stays a point estimate with no interval, and `docs/handoffs/20261212f_partial-coherence-count.md`
-  for the count passed to `partial_coherence`
+  for the residual, which stays a point estimate with no interval, and
+  `docs/handoffs/20261212f_partial-coherence-count.md` for the count
+  passed to `partial_coherence`, which stays the overlapped segment
+  count `K`
 
 The research bar for any wider claim stays in
 `docs/handoffs/20261024_speckit-2.0-blueprint.md`. No comparison below has
@@ -400,12 +402,23 @@ QLP has the higher summed squared error at 3 channels for `K` of 10, 20,
 and 50 (`0.174`, `0.056`, `0.011` against `0.063`, `0.019`, `0.005` for
 the raw inverse), and at 10 channels for `K = 40` (`0.24` against
 `0.088`). It has the lower error at true 0 and 0.09 in every cell, and
-at 10 channels with `K = 12` or 16. The paper's `K` counts independent
-replicates. Here `K` is the overlapped segment count. `partial_coherence`
-does not call `shrunk_matrix`. The checks are in
+at 10 channels with `K = 12` or 16. The export is therefore not a
+uniformly better coherence. `partial_coherence` does not call
+`shrunk_matrix`. The checks are in
 `docs/handoffs/20261211i_partial-coherence.md` and
-`docs/handoffs/20261211m_review-findings.md`. A test that locks the count a
-plan passes in is specified in
+`docs/handoffs/20261211m_review-findings.md`.
+
+On a SpecKit result the count is `SpectrumResult.K`, the number of
+segments averaged on each row, overlapped segments included. The paper's
+`K` counts independent complex Wishart replicates. An overlapped row has
+fewer than `K` independent replicates, so the QLP coefficients on a
+SpecKit plan use a count the paper's derivation does not cover. The
+overlap degrees of freedom are not substituted: `nu / 2` would be a
+different estimator, and it has not been compared with the raw inverse.
+On the notebook series (three independent channels, `N = 4096`,
+`fs = 200`, `Jdes = 64`, `Kdes = 20`, `order=-1`, overlap 0.7658), 46 of
+47 rows overlap, and `(K, nu / 2)` is `(3, 2.815)` on row 2, `(17, 15.32)`
+on row 12, and `(511, 458.0)` on row 40. The record is
 `docs/handoffs/20261212f_partial-coherence-count.md`.
 
 `residual_spectrum`, `whitening_matrix`, and `partial_coherence` raise
@@ -592,7 +605,9 @@ spectra, DC, and Nyquist are outside that claim.
   `tests/integration/test_partial_coherence.py` checks the raw inverse
   against `coh`, the independent-channel means, and the QLP wins and
   losses against the raw inverse at true partial coherence 0, 0.09,
-  and 0.64.
+  and 0.64. On the notebook series it checks that the counts are
+  `SpectrumResult.K`, the plan's start counts, and differ from `nu / 2`
+  on every overlapped row, and that the notebook passes `result.K`.
 
 ## Key files
 

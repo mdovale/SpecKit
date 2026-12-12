@@ -38,17 +38,23 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 import speckit
-from speckit.analysis import compute_spectrum
+from speckit.analysis import SpectrumAnalyzer, compute_spectrum
 from speckit.matrix import partial_coherence
 from tests.integration.test_estimator_contract import _locked_series
 
 _FS = 200.0
 _JDES = 64
 _KDES = 20
+_NOTEBOOK = (
+    Path(__file__).resolve().parents[2] / "notebooks" / "1.16_partial-coherence.ipynb"
+)
 
 
 def _off_mean(gamma: np.ndarray) -> float:
@@ -193,6 +199,64 @@ def test_qlp_against_the_raw_inverse_on_a_coupled_pair():
                 print(f"p={p} c={c} K={count} raw {e_raw:.4g} QLP {e_qlp:.4g}")
                 outcome[(p, c, count)] = e_qlp < e_raw
     assert outcome == _QLP_WINS
+
+
+def test_counts_are_the_overlapped_segment_counts():
+    """The count a SpecKit plan passes in is ``result.K``, not ``nu / 2``.
+
+    The series is the one in ``notebooks/1.16_partial-coherence.ipynb``:
+    three independent standard-normal channels, seed 20261211,
+    ``N = 4096``, ``fs = 200``, ``Jdes = 64``, ``Kdes = 20``, ``order=-1``,
+    and the default Kaiser window, overlap 0.7658. ``result.K`` equals the
+    number of starts on each plan row. That count includes overlapped
+    segments. The paper's ``K`` counts independent replicates, which an
+    overlapped row is not. On every overlapped row ``nu / 2`` is a
+    different, smaller number, for example ``(K, nu / 2)`` is
+    ``(3, 2.8153)``, ``(17, 15.3243)``, and ``(511, 458.0488)`` on rows 2,
+    12, and 40. The notebook passes ``result.K``. A failure here means a
+    caller switched to another count. Do not adopt ``nu / 2`` to fix it.
+    """
+    rng = np.random.default_rng(20261211)
+    data = rng.standard_normal((3, 4096))
+    result = compute_spectrum(data, _FS, Jdes=_JDES, Kdes=_KDES, order=-1)
+    plan = SpectrumAnalyzer(data, _FS, Jdes=_JDES, Kdes=_KDES, order=-1).plan()
+    counts = np.asarray(result.K)
+    starts = [np.sort(np.asarray(row, dtype=np.int64)) for row in plan["D"]]
+    assert np.array_equal(counts, result.K)
+    assert np.array_equal(counts, plan["K"])
+    assert np.array_equal(counts, [row.size for row in starts])
+
+    lengths = np.asarray(plan["L"], dtype=np.int64)
+    overlapped = np.array(
+        [
+            row.size > 1 and int(np.min(np.diff(row))) < int(length)
+            for row, length in zip(starts, lengths)
+        ]
+    )
+    half_nu = np.asarray(result.nu, dtype=np.float64) / 2.0
+    assert int(np.count_nonzero(overlapped)) == 46
+    assert np.all(half_nu[overlapped] < counts[overlapped])
+    assert not np.array_equal(counts, half_nu)
+    pairs = {2: 2.815303097736305, 12: 15.324258938717415, 40: 458.04880376064785}
+    expected_counts = {2: 3, 12: 17, 40: 511}
+    for row, value in pairs.items():
+        assert int(counts[row]) == expected_counts[row]
+        assert half_nu[row] == pytest.approx(value, rel=1e-12)
+
+    gamma, alpha, beta = partial_coherence(result.spectral_matrix, result.K)
+    kept = counts > 4
+    assert np.all(np.isfinite(alpha[kept])) and np.all(np.isfinite(beta[kept]))
+    assert np.all(np.isnan(gamma[~kept]))
+
+    notebook = json.loads(_NOTEBOOK.read_text(encoding="utf-8"))
+    code = "".join(
+        "".join(cell["source"])
+        for cell in notebook["cells"]
+        if cell["cell_type"] == "code"
+    )
+    assert "counts = np.asarray(result.K)" in code
+    assert "partial_coherence(result.spectral_matrix, counts)" in code
+    assert "result.nu" not in code
 
 
 def test_package_exports_partial_coherence():
