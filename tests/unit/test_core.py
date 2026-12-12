@@ -37,8 +37,15 @@
 import numpy as np
 import pytest
 
+from speckit import core
 from speckit.core import _overlap_dof
 from speckit.utils import kaiser_alpha, kaiser_rov
+
+_needs_plan_kernel = pytest.mark.skipif(
+    not core._NUMBA_ENABLED or core._I0_TABLES is None,
+    reason="plan-wide Kaiser helpers need Numba and NumPy's i0 tables",
+)
+_WINDOW_LENGTHS = [*range(1, 301), 4095, 4096, 4097, 100003]
 
 
 def _even_hop_dof(w, hop, K):
@@ -100,3 +107,55 @@ def test_order_of_starts_does_not_matter():
     assert _overlap_dof(w, starts[::-1]) == pytest.approx(
         _overlap_dof(w, starts), rel=1e-14
     )
+
+
+@_needs_plan_kernel
+@pytest.mark.parametrize("psll", [200, 60])
+def test_kernel_window_and_sums_equal_numpy(psll):
+    """The kernel's window, S1, and S2 equal NumPy's bytes.
+
+    ``psll = 60`` gives ``beta = 8.13``, so nearly every sample takes the
+    ``x <= 8`` branch of ``i0``. ``psll = 200`` gives ``beta = 25.4``.
+    """
+    beta = kaiser_alpha(psll) * np.pi
+    a_coef, b_coef = core._I0_TABLES
+    for L in _WINDOW_LENGTHS:
+        expected = np.kaiser(L + 1, beta)[:-1]
+        w = np.empty(L)
+        core._kaiser_fill(w, beta, a_coef, b_coef)
+        s1, s2 = core._window_sums(w)
+        assert np.array_equal(w, expected), L
+        assert s1 == float(np.sum(expected)), L
+        assert s2 == float(np.sum(expected * expected)), L
+
+
+@_needs_plan_kernel
+@pytest.mark.parametrize("n", [1, 7, 8, 127, 128, 129, 1000, 65537, 1_000_003])
+def test_pairwise_sum_follows_numpy_order(n):
+    """The explicit-stack pairwise sum equals ``np.sum`` on random samples."""
+    a = np.random.default_rng(n).standard_normal(n)
+    assert 0.0 + core._pairwise_sum(a, 0, n, False) == float(np.sum(a))
+    assert 0.0 + core._pairwise_sum(a, 0, n, True) == float(np.sum(a * a))
+
+
+@_needs_plan_kernel
+def test_numba_lag_walk_matches_numpy_body(monkeypatch):
+    """``_overlap_dof`` gives the same nu with and without Numba.
+
+    Both paths call ``np.dot`` on the same window, whose last bit can depend
+    on the window's address, so the comparison allows 1e-14 relative.
+    """
+    alpha = kaiser_alpha(200)
+    rng = np.random.default_rng(3)
+    cases = [
+        (np.kaiser(1001, alpha * np.pi)[:-1], np.arange(300) * 234),
+        (np.hanning(300), np.sort(rng.choice(5000, size=60, replace=False))),
+        (np.ones(64), np.full(8, 10)),
+        (np.ones(64), np.array([5])),
+        (np.ones(64), np.array([], dtype=np.int64)),
+        (np.zeros(64), np.arange(4) * 10),
+    ]
+    with_numba = [_overlap_dof(w, s) for w, s in cases]
+    monkeypatch.setattr(core, "_NUMBA_ENABLED", False)
+    without = [_overlap_dof(w, s) for w, s in cases]
+    assert with_numba == pytest.approx(without, rel=1e-14, abs=0.0)

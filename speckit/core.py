@@ -84,12 +84,25 @@ __all__ = [
     "_bin_stats",
     "segment_coefficients",
     "_overlap_dof",
+    "_overlap_dof_nb",
+    # plan-wide Kaiser kernel
+    "_kaiser_fill",
+    "_window_sums",
 ]
 
+import math
 from typing import Any, Callable, NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
+
+try:
+    from numpy.lib._function_base_impl import _i0A, _i0B
+except ImportError:  # pragma: no cover - NumPy < 2
+    try:
+        from numpy.lib.function_base import _i0A, _i0B
+    except ImportError:
+        _i0A = _i0B = None
 
 # Optional Numba integration ---------------------------------------------------
 
@@ -1607,6 +1620,13 @@ def _overlap_dof(w: ArrayLike, starts: ArrayLike) -> float:
     the window bandwidth, away from DC and Nyquist. Detrending is ignored.
     The result is not rounded.
 
+    With ``_NUMBA_ENABLED`` the lag walk runs in ``_overlap_dof_nb``, the
+    function the plan-wide kernel calls. Both paths compute each ``rho(d)``
+    with ``np.dot`` and add the lags in the same order. ``np.dot`` is the
+    BLAS ``ddot``, whose last bit can depend on where ``w`` sits in memory,
+    so ``nu`` is reproducible to about ``1e-16`` relative, not to the bit,
+    across different copies of the same window.
+
     Parameters
     ----------
     w : array-like
@@ -1619,6 +1639,13 @@ def _overlap_dof(w: ArrayLike, starts: ArrayLike) -> float:
     nu : float
         Equivalent degrees of freedom. Zero when there are no segments.
     """
+    if _NUMBA_ENABLED:
+        return float(
+            _overlap_dof_nb(
+                np.ascontiguousarray(w, dtype=np.float64),
+                np.ascontiguousarray(starts, dtype=np.int64),
+            )
+        )
     starts = np.sort(np.asarray(starts, dtype=np.int64))
     K = int(starts.shape[0])
     if K == 0:
@@ -1644,3 +1671,351 @@ def _overlap_dof(w: ArrayLike, starts: ArrayLike) -> float:
                 r2 = rho2[lag] = r * r
             total += 2.0 * count * r2
     return 2.0 * K * K / total
+
+
+@_njit(cache=True, fastmath=False)
+def _overlap_dof_nb(w: np.ndarray, starts: np.ndarray) -> float:
+    """Numba lag walk of ``_overlap_dof``.
+
+    Sorts the starts, then for ``m = 1, 2, ...`` forms the separations
+    ``starts[m:] - starts[:-m]``, keeps those below ``L``, and stops when
+    none is left. Each distinct lag, in ascending order, adds
+    ``2 * count * rho(lag)**2`` with ``rho(lag) = np.dot(w[:L - lag],
+    w[lag:]) / np.dot(w, w)``. That is the order of ``np.unique`` in the
+    NumPy body, so both paths add the same terms in the same order.
+
+    ``fastmath`` is off so the sums are not reordered.
+
+    Parameters
+    ----------
+    w : (L,) ndarray
+        Contiguous float64 window.
+    starts : (K,) ndarray
+        int64 segment start indices, in any order.
+
+    Returns
+    -------
+    float
+        ``2 K**2 / sum_{j,k} rho(|s_j - s_k|)**2``. Zero when ``K == 0``,
+        and ``2 K`` when ``K == 1`` or ``sum(w**2) <= 0``.
+    """
+    ordered = np.sort(starts)
+    K = ordered.shape[0]
+    if K == 0:
+        return 0.0
+    L = w.shape[0]
+    S2 = np.dot(w, w)
+    if K == 1 or S2 <= 0.0:
+        return 2.0 * K
+    total = float(K)
+    for m in range(1, K):
+        d = ordered[m:] - ordered[: K - m]
+        near = np.sort(d[d < L])
+        n_near = near.shape[0]
+        if n_near == 0:
+            break
+        i = 0
+        while i < n_near:
+            lag = near[i]
+            j = i + 1
+            while j < n_near and near[j] == lag:
+                j += 1
+            r = np.dot(w[: L - lag], w[lag:]) / S2
+            total += 2.0 * (j - i) * (r * r)
+            i = j
+    return 2.0 * K * K / total
+
+
+# ----------------------------------------------------------------------
+# Plan-wide Kaiser kernel
+# ----------------------------------------------------------------------
+#
+# Helpers for a plan-wide Kaiser kernel. The window and the sums repeat
+# NumPy's operations in NumPy's order, so they equal
+# np.kaiser(L + 1, beta)[:-1], np.sum(w), and np.sum(w * w) bit for bit.
+# They are compiled with fastmath off.
+
+if _i0A is None or _i0B is None:  # pragma: no cover
+    _I0_TABLES = None
+else:
+    _I0_TABLES = (
+        np.ascontiguousarray(_i0A, dtype=np.float64),
+        np.ascontiguousarray(_i0B, dtype=np.float64),
+    )
+
+
+@_njit(cache=True, fastmath=False)
+def _i0_numpy(x: float, a_coef: np.ndarray, b_coef: np.ndarray) -> float:
+    """Modified Bessel function ``I0(x)`` by NumPy's Chebyshev sums.
+
+    Repeats ``numpy.i0`` for one ``x >= 0``: ``_i0_1`` below 8 and
+    ``_i0_2`` above, each evaluated by ``_chbevl`` one operation at a time.
+
+    Parameters
+    ----------
+    x : float
+        Argument, not negative.
+    a_coef, b_coef : ndarray
+        NumPy's coefficient tables ``_i0A`` (30 values) and ``_i0B``
+        (25 values).
+
+    Returns
+    -------
+    float
+        ``I0(x)``, equal to ``numpy.i0(x)``.
+    """
+    if x <= 8.0:
+        y = x / 2.0 - 2
+        b0 = a_coef[0]
+        b1 = 0.0
+        b2 = 0.0
+        for i in range(1, a_coef.shape[0]):
+            b2 = b1
+            b1 = b0
+            b0 = y * b1 - b2 + a_coef[i]
+        return math.exp(x) * (0.5 * (b0 - b2))
+    y = 32.0 / x - 2.0
+    b0 = b_coef[0]
+    b1 = 0.0
+    b2 = 0.0
+    for i in range(1, b_coef.shape[0]):
+        b2 = b1
+        b1 = b0
+        b0 = y * b1 - b2 + b_coef[i]
+    return math.exp(x) * (0.5 * (b0 - b2)) / math.sqrt(x)
+
+
+@_njit(cache=True, fastmath=False)
+def _kaiser_fill(
+    w: np.ndarray, beta: float, a_coef: np.ndarray, b_coef: np.ndarray
+) -> None:
+    """Fill ``w`` with ``np.kaiser(L + 1, beta)[:-1]``, ``L = len(w)``.
+
+    NumPy evaluates ``i0(beta * sqrt(1 - ((n - a) / a)**2)) / i0(beta)``
+    with ``a = L / 2``. The window is symmetric, ``w[n] == w[L - n]``, so
+    ``i0`` runs on the first ``L // 2 + 1`` samples and the rest are copied.
+
+    Parameters
+    ----------
+    w : (L,) ndarray
+        Output, overwritten.
+    beta : float
+        Kaiser shape parameter, ``alpha * pi``.
+    a_coef, b_coef : ndarray
+        NumPy's ``_i0A`` and ``_i0B`` tables.
+    """
+    L = w.shape[0]
+    alpha = L / 2.0
+    den = _i0_numpy(beta, a_coef, b_coef)
+    half = L // 2
+    for n in range(half + 1):
+        t = (n - alpha) / alpha
+        w[n] = _i0_numpy(beta * math.sqrt(1 - t * t), a_coef, b_coef) / den
+    for n in range(half + 1, L):
+        w[n] = w[L - n]
+
+
+@_njit(cache=True, fastmath=False)
+def _pairwise_block(a: np.ndarray, lo: int, n: int) -> float:
+    """Sum ``a[lo:lo + n]``, ``n <= 128``, in NumPy's block order.
+
+    Below 8 samples the loop starts from ``-0.0``. Otherwise eight running
+    sums advance together and are combined as
+    ``((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))``, then the rest is
+    added one at a time. This is the leaf of NumPy's ``pairwise_sum``.
+
+    Parameters
+    ----------
+    a : ndarray
+        Samples.
+    lo : int
+        First index.
+    n : int
+        Number of samples, at most 128.
+
+    Returns
+    -------
+    float
+        The block sum.
+    """
+    if n < 8:
+        res = -0.0
+        for i in range(n):
+            res += a[lo + i]
+        return res
+    r0 = a[lo]
+    r1 = a[lo + 1]
+    r2 = a[lo + 2]
+    r3 = a[lo + 3]
+    r4 = a[lo + 4]
+    r5 = a[lo + 5]
+    r6 = a[lo + 6]
+    r7 = a[lo + 7]
+    i = 8
+    stop = n - (n % 8)
+    while i < stop:
+        r0 += a[lo + i]
+        r1 += a[lo + i + 1]
+        r2 += a[lo + i + 2]
+        r3 += a[lo + i + 3]
+        r4 += a[lo + i + 4]
+        r5 += a[lo + i + 5]
+        r6 += a[lo + i + 6]
+        r7 += a[lo + i + 7]
+        i += 8
+    res = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))
+    while i < n:
+        res += a[lo + i]
+        i += 1
+    return res
+
+
+@_njit(cache=True, fastmath=False)
+def _pairwise_block_sq(a: np.ndarray, lo: int, n: int) -> float:
+    """Sum ``a[lo:lo + n]**2``, ``n <= 128``, in NumPy's block order.
+
+    Same order as ``_pairwise_block``, with ``a[i] * a[i]`` in place of each
+    ``a[i]``.
+
+    Parameters
+    ----------
+    a : ndarray
+        Samples.
+    lo : int
+        First index.
+    n : int
+        Number of samples, at most 128.
+
+    Returns
+    -------
+    float
+        The block sum of squares.
+    """
+    if n < 8:
+        res = -0.0
+        for i in range(n):
+            res += a[lo + i] * a[lo + i]
+        return res
+    r0 = a[lo] * a[lo]
+    r1 = a[lo + 1] * a[lo + 1]
+    r2 = a[lo + 2] * a[lo + 2]
+    r3 = a[lo + 3] * a[lo + 3]
+    r4 = a[lo + 4] * a[lo + 4]
+    r5 = a[lo + 5] * a[lo + 5]
+    r6 = a[lo + 6] * a[lo + 6]
+    r7 = a[lo + 7] * a[lo + 7]
+    i = 8
+    stop = n - (n % 8)
+    while i < stop:
+        r0 += a[lo + i] * a[lo + i]
+        r1 += a[lo + i + 1] * a[lo + i + 1]
+        r2 += a[lo + i + 2] * a[lo + i + 2]
+        r3 += a[lo + i + 3] * a[lo + i + 3]
+        r4 += a[lo + i + 4] * a[lo + i + 4]
+        r5 += a[lo + i + 5] * a[lo + i + 5]
+        r6 += a[lo + i + 6] * a[lo + i + 6]
+        r7 += a[lo + i + 7] * a[lo + i + 7]
+        i += 8
+    res = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))
+    while i < n:
+        res += a[lo + i] * a[lo + i]
+        i += 1
+    return res
+
+
+@_njit(cache=True, fastmath=False)
+def _pairwise_leaf(a: np.ndarray, lo: int, n: int, square: bool) -> float:
+    """Return ``_pairwise_block_sq`` if ``square`` else ``_pairwise_block``."""
+    if square:
+        return _pairwise_block_sq(a, lo, n)
+    return _pairwise_block(a, lo, n)
+
+
+@_njit(cache=True, fastmath=False)
+def _pairwise_sum(a: np.ndarray, lo: int, n: int, square: bool) -> float:
+    """Sum ``a[lo:lo + n]``, or its squares, in NumPy's pairwise order.
+
+    NumPy's ``pairwise_sum`` sums runs of at most 128 samples with
+    ``_pairwise_block``. A longer run splits at ``n // 2`` rounded down to a
+    multiple of 8 and returns ``sum(left) + sum(right)``. This function walks
+    the same tree with an explicit stack, because a cached Numba function
+    that calls a recursive one can crash when it is loaded from the cache.
+
+    Parameters
+    ----------
+    a : ndarray
+        Samples.
+    lo : int
+        First index.
+    n : int
+        Number of samples.
+    square : bool
+        Sum ``a[i] * a[i]`` in place of ``a[i]``.
+
+    Returns
+    -------
+    float
+        The pairwise sum. ``np.sum(a)`` is ``0.0`` plus this value.
+    """
+    if n <= 128:
+        return _pairwise_leaf(a, lo, n, square)
+    # Each split at least halves n, so 64 frames cover any int64 length.
+    starts = np.empty(64, np.int64)
+    sizes = np.empty(64, np.int64)
+    stage = np.zeros(64, np.int64)
+    left = np.empty(64, np.float64)
+    d = 0
+    starts[0] = lo
+    sizes[0] = n
+    stage[0] = 0
+    while True:
+        m = sizes[d]
+        if m > 128:
+            # Descend into the left half; the parent waits in stage 1.
+            half = m // 2
+            half -= half % 8
+            stage[d] = 1
+            starts[d + 1] = starts[d]
+            sizes[d + 1] = half
+            stage[d + 1] = 0
+            d += 1
+            continue
+        ret = _pairwise_leaf(a, starts[d], m, square)
+        d -= 1
+        while True:
+            if stage[d] == 1:
+                # Left half done: keep it and descend into the right half.
+                left[d] = ret
+                stage[d] = 2
+                half = sizes[d] // 2
+                half -= half % 8
+                starts[d + 1] = starts[d] + half
+                sizes[d + 1] = sizes[d] - half
+                stage[d + 1] = 0
+                d += 1
+                break
+            ret = left[d] + ret
+            if d == 0:
+                return ret
+            d -= 1
+
+
+@_njit(cache=True, fastmath=False)
+def _window_sums(w: np.ndarray) -> tuple[float, float]:
+    """Return ``(np.sum(w), np.sum(w * w))`` with NumPy's bytes.
+
+    NumPy's ``add.reduce`` starts from the identity ``0.0`` and adds one
+    pairwise sum over the whole array.
+
+    Parameters
+    ----------
+    w : (L,) ndarray
+        Window.
+
+    Returns
+    -------
+    S1, S2 : float
+        Sum of ``w`` and sum of ``w**2``.
+    """
+    L = w.shape[0]
+    return 0.0 + _pairwise_sum(w, 0, L, False), 0.0 + _pairwise_sum(w, 0, L, True)
