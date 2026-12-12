@@ -37,9 +37,17 @@
 """Unblur a fixed frequency plan with three one-sided power laws.
 
 ``import speckit`` exports ``fit_band`` and ``DebiasFit``.
-``SpectrumAnalyzer`` still returns the WOSA mean from
-``vectorized_ltf_plan``. The formulas below are for ``order=-1`` and a Hann
-window.
+``SpectrumAnalyzer`` still returns its default WOSA mean from
+``vectorized_ltf_plan``, which uses a Kaiser window with ``psll = 200``.
+The formulas below are for ``order=-1`` and a Hann window, and the
+recorded comparisons are against the Hann WOSA mean that ``score_band``
+scores by default.
+
+``fit_band`` is a model check, not an estimator. It needs the true
+one-sided spectrum as a callable, because both the target and the weights
+come from it. It cannot be applied to a measured ``Gxx``. It answers one
+question: if the true spectrum were this function, how close would three
+blurred power laws come to it on this plan?
 
 The one-sided shapes, with the same 0.2 Hz floor as the pink comparison,
 are
@@ -72,6 +80,7 @@ from speckit.plan_risk import Spectrum, leaked_density, predicted_means
 
 FLOOR_HZ = 0.2
 N_BASIS = 3
+SCALED_CONDITION_LIMIT = 1.0 / float(np.sqrt(np.finfo(np.float64).eps))
 
 
 @dataclass(frozen=True)
@@ -222,6 +231,14 @@ def _solve(
     differ by orders of magnitude. The coefficients are divided back by
     those scales, so they refer to ``B0``, ``B1``, and ``B2``. The reported
     condition number is ``cond(A.T @ W @ A)`` on the unscaled matrix.
+
+    The guard tests the Gram matrix of the scaled columns, each weighted
+    column divided by its length. Above ``SCALED_CONDITION_LIMIT``,
+    ``1 / sqrt(eps)`` or about ``6.7e7``, the three columns are too close
+    to collinear for the solve to keep half of the float64 digits, and the
+    function raises. Below 0.2 Hz ``B1`` and ``B2`` are constants, and a
+    1–100 mHz band at ``fs = 1`` reaches ``6.2e16``. The frozen pink,
+    white, ``f**-3``, and bump bands lie between ``3.6e2`` and ``6.1e3``.
     """
     if matrix.ndim != 2 or matrix.shape[1] != N_BASIS:
         raise ValueError(f"design matrix must have shape (J, {N_BASIS}).")
@@ -237,6 +254,14 @@ def _solve(
     if np.any(scales == 0.0):
         raise ValueError("a basis column is zero on this band.")
     weighted_scaled = weighted / scales
+    gram_scaled = weighted_scaled.T @ weighted_scaled
+    scaled_condition = float(np.linalg.cond(gram_scaled))
+    if not scaled_condition <= SCALED_CONDITION_LIMIT:
+        raise ValueError(
+            f"the scaled basis Gram matrix has condition {scaled_condition:.3e}, "
+            f"above {SCALED_CONDITION_LIMIT:.3e}. B1 and B2 are constant below "
+            f"{FLOOR_HZ} Hz, so the three power laws are not separable on this band."
+        )
     coefficients_scaled, _, rank, _ = np.linalg.lstsq(
         weighted_scaled,
         target * sw,
@@ -248,7 +273,6 @@ def _solve(
     coefficients = np.asarray(coefficients_scaled, dtype=np.float64) / scales
     gram = weighted.T @ weighted
     condition = float(np.linalg.cond(gram))
-    gram_scaled = weighted_scaled.T @ weighted_scaled
     try:
         covariance_scaled = np.linalg.solve(gram_scaled, np.eye(N_BASIS))
     except np.linalg.LinAlgError as exc:
@@ -313,9 +337,17 @@ def fit_band(
     """Fit the three power laws to the blurred spectrum on one band.
 
     ``spectrum`` is the true one-sided ``G(f)``. The target at each row is
-    ``predicted_means`` of that function, using the row's Hann window. A
+    ``predicted_means`` of that function, using the row's Hann window, and
+    the weights ``nu / (2 * mu**2)`` use the same ``mu``. The result is a
+    model check of the basis on this plan, not an estimate from data. A
     spectrum in the span of ``B0``, ``B1``, and ``B2`` has a zero residual
-    when the three columns are linearly independent.
+    when the three columns are linearly independent. Outside that span the
+    fit can lose to the WOSA mean: a flat level plus a Gaussian bump at
+    5 Hz, width 0.3 Hz, has 7.43 times the Hann WOSA risk on 2–8 Hz.
+
+    Below ``FLOOR_HZ`` the columns ``B1`` and ``B2`` are constant. A band
+    whose scaled basis Gram matrix has a condition number above
+    ``SCALED_CONDITION_LIMIT`` raises instead of returning a fit.
 
     Parameters
     ----------
@@ -338,8 +370,10 @@ def fit_band(
     Raises
     ------
     ValueError
-        If ``order`` is not ``-1``, the blurred target is not positive, or
-        the weighted basis has fewer than three independent columns.
+        If ``order`` is not ``-1``, the blurred target is not positive, the
+        scaled basis Gram matrix has a condition number above
+        ``SCALED_CONDITION_LIMIT``, or the weighted basis has fewer than
+        three independent columns.
     """
     _require_order(order)
     freqs, lengths, windows, nu, samples = _band_rows(plan, f_min, f_max)
@@ -410,7 +444,9 @@ def tone_continuum_leakage(
     ------
     ValueError
         If ``order`` is not ``-1``, the plan has no bin above the analysis
-        frequency, or that bin is not ``fs / L`` above the analysis frequency.
+        frequency, that bin is not ``fs / L`` above the analysis frequency,
+        or the scaled basis Gram matrix has a condition number above
+        ``SCALED_CONDITION_LIMIT``.
     """
     _require_order(order)
     freqs = np.asarray(plan["f"], dtype=np.float64)

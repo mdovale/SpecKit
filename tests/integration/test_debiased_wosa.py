@@ -105,6 +105,29 @@ def test_pink_risk_is_below_the_wosa_mean():
     assert fit.mean_risk == pytest.approx(4.999880614940223e-4, rel=1e-6)
 
 
+def test_spectrum_outside_the_basis_loses_to_the_wosa_mean():
+    """Flat level plus a Gaussian bump at 5 Hz, width 0.3 Hz, on 2–8 Hz.
+
+    ``fs = 256`` and ``N = 2**16``, the pink plan. The bump is not in the
+    span of the three power laws, so the fit keeps a bias the Hann WOSA
+    mean does not have. Its mean risk is 7.43 times the WOSA mean risk.
+    This records a loss, not a pass.
+    """
+    fs = 256.0
+    plan = vectorized_ltf_plan(N=2**16, fs=fs, **_SCHEDULER)
+
+    def bump(freq: np.ndarray) -> np.ndarray:
+        values = np.asarray(freq, dtype=np.float64)
+        return 0.1 + 0.5 * np.exp(-0.5 * ((values - 5.0) / 0.3) ** 2)
+
+    baseline = score_band(plan, fs, bump, 2.0, 8.0)
+    fit = fit_band(plan, fs, 2.0, 8.0, bump)
+    ratio = fit.mean_risk / baseline.mean_risk
+    print(f"bump risk ratio fit / WOSA {ratio:.4g}")
+    assert ratio > 1.0
+    assert ratio == pytest.approx(7.43, rel=5e-3)
+
+
 def test_tone_continuum_is_below_the_raw_leakage():
     """Half-bin cosine, ``fs = 64``, ``N = 64 * 32``, target 8 Hz.
 

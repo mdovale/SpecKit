@@ -117,6 +117,22 @@ def test_pink_coefficients_match_two_over_f():
     assert fit.minimum > 0.0
 
 
+def test_band_below_the_floor_is_refused():
+    """``1/f`` on 1–100 mHz, ``fs = 1``, ``N = 2**16``.
+
+    ``B1`` and ``B2`` are constant below 0.2 Hz, so the scaled Gram matrix
+    has a condition number near ``6.2e16``. Before the guard this band
+    returned coefficients near ``1e9`` and a reconstruction 136% off.
+    """
+    plan = vectorized_ltf_plan(N=2**16, fs=1.0, **_SCHEDULER)
+
+    def truth(freq: np.ndarray) -> np.ndarray:
+        return 2.0 / np.maximum(np.asarray(freq, dtype=np.float64), 1e-4)
+
+    with pytest.raises(ValueError, match=r"not separable"):
+        fit_band(plan, 1.0, 1e-3, 1e-1, truth)
+
+
 def test_other_detrend_orders_raise():
     """Only ``order=-1`` is implemented."""
     plan = vectorized_ltf_plan(N=2**16, fs=256.0, **_SCHEDULER)
