@@ -36,12 +36,21 @@
 #
 """Average DPSS tapers on the segments a plan already chose.
 
-``import speckit`` leaves this module unimported. On the frozen 2–8 Hz
-pink band the mean risk is higher than the Hann WOSA mean, so
-``SpectrumAnalyzer`` returns that Hann mean from
-``vectorized_ltf_plan``. The half-bin tone is lower than the Hann
-leakage. The comparison is in
-``docs/handoffs/20261211b_dynamic-multitaper.md``.
+``import speckit`` leaves this module unimported. ``SpectrumAnalyzer``
+returns its default WOSA mean from ``vectorized_ltf_plan``, which uses a
+Kaiser window with ``psll = 200``. The recorded comparison scored the
+DPSS average against a Hann WOSA mean on the frozen plans (overlap 0.5,
+``order=-1``, ``Jdes = 48``, ``Kdes = 40``). On the 2–8 Hz pink band the
+DPSS mean risk ``2.211e-3`` is above the Hann ``1.292e-3``. On the 8–64 Hz
+white band it is ``1.946e-8`` against ``3.501e-8``. Scored with the
+default Kaiser window on the same rows, the WOSA risks are ``5.474e-3``
+(pink) and ``3.340e-8`` (white), so the DPSS average is lower on both
+bands. The module stays unexported because that plan is not the default
+plan: the default overlap is 0.7658, the default detrend is ``order=0``,
+and the defaults are ``Jdes = 500`` and ``Kdes = 100``. The half-bin tone
+is lower than the Hann leakage. The comparison is in
+``docs/handoffs/20261211b_dynamic-multitaper.md`` and
+``docs/handoffs/20261211m_review-findings.md``.
 
 Each row of length ``L`` uses ``M = 3`` discrete prolate spheroidal
 sequences. ``NW = 2`` is the time-bandwidth product, and

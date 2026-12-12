@@ -17,14 +17,21 @@ and gets at least a minor version bump.
 
 ### Added
 
-- `fit_band` reconstructs a one-sided spectrum as
-  `c0 + c1 / max(f, 0.2) + c2 / max(f, 0.2)**2` after each power law is
-  blurred by `predicted_means` on the rows of `vectorized_ltf_plan`.
-  The weights are `nu / (2 * mu**2)`. On the 2–8 Hz pink case the
-  independent-bin mean risk is `5.00e-4`, below the WOSA mean's
-  `1.29e-3`. The variance treats the scored bins as independent.
-  `compute_spectrum` is still that WOSA mean, and
-  `vectorized_ltf_plan` is still the default scheduler.
+- `fit_band` is a model check of three blurred power laws,
+  `c0 + c1 / max(f, 0.2) + c2 / max(f, 0.2)**2`, on the rows of
+  `vectorized_ltf_plan`. It takes the true one-sided spectrum as a
+  function, because the target `predicted_means` and the weights
+  `nu / (2 * mu**2)` both come from it. It is not an estimate from data
+  and cannot be applied to a measured `Gxx`. On the 2–8 Hz pink case the
+  independent-bin mean risk is `5.00e-4`, below the Hann WOSA mean's
+  `1.29e-3`. That truth is in the span of the basis. A flat level plus a
+  Gaussian bump at 5 Hz has 7.43 times the Hann WOSA risk. A band whose
+  column-scaled basis Gram matrix has a condition number above
+  `1 / sqrt(eps)` raises `ValueError`; below 0.2 Hz the last two shapes
+  are constant. The variance treats the scored bins as independent.
+  `compute_spectrum` is still its default Kaiser WOSA mean
+  (`psll = 200`), and `vectorized_ltf_plan` is still the default
+  scheduler.
 - `SpectralPlan` is an immutable copy of a scheduler dict plus the window,
   detrend order, resolved overlap, missing-sample policy, and the one-sided
   `X*conj(Y)` convention. `SpectrumAnalyzer.plan()` still returns the dict.
@@ -45,8 +52,10 @@ and gets at least a minor version bump.
   `robust_band` returns that level and the Hann WOSA mean on the rows of
   a plan. Neither level is divided by `ln(2)`. On the seeded 8–64 Hz
   white series with 20 impulses of amplitude 50, the robust band error
-  is `5.53e-7`, below the WOSA error `5.80e-5`. `compute_spectrum` is
-  still the Hann WOSA mean. See
+  is `5.53e-7`, below the Hann WOSA error `5.80e-5`. On the same series
+  without impulses the robust error is `6.22e-8`, 2.3 times the Hann
+  WOSA error `2.68e-8`. `compute_spectrum` is still its default Kaiser
+  WOSA mean (`psll = 200`). See
   `docs/handoffs/20261211c_robust-replicates.md`.
 - `SpectrumResult.spectral_matrix` is the one-sided matrix
   `2 * mean(z_a * conj(z_b)) / (fs * S2)`, shape
@@ -77,19 +86,37 @@ and gets at least a minor version bump.
 - `shrunk_matrix(spectral_matrix, K)` returns the one-sided matrix
   shrunk toward `(tr(S) / n_chan) I`, and the intensity `rho`. `rho`
   is the Hilbert-Schmidt plug-in
-  `1 / (1 - K/n_chan + K * tr(S@S) / tr(S)**2)`. It is not clipped.
+  `1 / (1 - K/n_chan + K * tr(S@S) / tr(S)**2)`, computed as
+  `1 / (1 + K * excess)` with
+  `excess = (n_chan * tr(S@S) - tr(S)**2) / (n_chan * tr(S)**2)`. A
+  rounded `excess` in `[-4 * n_chan * eps, 0)` is set to 0, so every
+  scaled identity returns `rho = 1`. It is not otherwise clipped. The
+  plug-in is low: when the true matrix is a multiple of `I` the oracle
+  intensity is 1, and the plug-in averages about 0.5.
   On three copies of the lock channel, row 2 has `rho = 1/3` and the
   shrunk `lambda_min / trace` is `1/9`. `whitening_matrix` raises on
   the raw block and accepts the shrunk block. Whitening is not edited.
   See `docs/handoffs/20261211h_spectral-shrinkage.md`.
 - `partial_coherence(spectral_matrix, K)` returns the partial coherence
   of the QLP precision `alpha * inv(S) + beta * I`, and returns
-  `alpha` and `beta`. They are not clipped. Rows with
-  `K <= n_chan + 1` are NaN. A singular later row raises
+  `alpha` and `beta` as computed. On a row with `alpha <= 0` the
+  off-diagonal partial coherence is 0, so every value lies in `[0, 1]`.
+  Rows with `K <= n_chan + 1` are NaN. A singular later row raises
   `ValueError`, with no pseudoinverse. On `[[2, 1], [1, 2]]` at
   `K = 10`, `alpha = 3/25` and the off-diagonal partial coherence is
-  `1764/259081`. Ordinary `coh` is unchanged. `shrunk_matrix` is not
-  called. See `docs/handoffs/20261211i_partial-coherence.md`.
+  `1764/259081`. `alpha` and `beta` minimize the precision loss
+  `tr((C_hat @ S - I)**2)`, so QLP shrinks every partial coherence
+  toward 0. At true partial coherence 0.64 on 3 channels its summed
+  squared error is about 2 to 3 times the raw inverse's for `K` from 10
+  to 50. Ordinary `coh` is unchanged. `shrunk_matrix` is not called. See
+  `docs/handoffs/20261211i_partial-coherence.md` and
+  `docs/handoffs/20261211m_review-findings.md`.
+
+### Fixed
+
+- `missing="zero"` replaces non-finite samples in a copy. It previously
+  overwrote the caller's array when that array was already C-contiguous
+  float64, which 1.0.3 also did.
 
 ## 1.0.3 — 2026-10-24
 

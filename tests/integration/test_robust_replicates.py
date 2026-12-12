@@ -37,9 +37,11 @@
 """Compare the median of Hann group means with the WOSA mean.
 
 The plan is ``vectorized_ltf_plan``. The baseline is the mean of the
-same one-sided replicates, ``order=-1``. The contaminated error is
+same one-sided Hann replicates, ``order=-1``. The contaminated error is
 lower and the half-bin tone stays put, so ``import speckit`` exports
-the reduction. ``compute_spectrum`` is still the Hann mean.
+the reduction. ``compute_spectrum`` still returns its default WOSA mean,
+which uses a Kaiser window with ``psll = 200``. That mean is not the
+baseline here.
 """
 
 from __future__ import annotations
@@ -183,7 +185,7 @@ def test_half_bin_tone_stays_with_the_wosa_level():
 
 
 def test_package_exports_the_robust_level():
-    """The win rule holds, and ``compute_spectrum`` is still the Hann mean."""
+    """The win rule holds, and ``compute_spectrum`` is unchanged."""
     assert speckit.compute_spectrum.__module__ == "speckit.analysis"
     assert speckit.robust_level is robust_level
     assert speckit.robust_band is robust_band

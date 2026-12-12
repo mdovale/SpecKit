@@ -106,35 +106,61 @@ of the default plan. `SpectrumAnalyzer` keeps `vectorized_ltf_plan`. On
 the 2–8 Hz pink example the single length has the higher average risk.
 The numbers are in `docs/handoffs/20261025_response-scheduler.md`.
 
-`compute_spectrum` is still that WOSA mean. `speckit/debias.py` fits three
-one-sided power laws, `1`, `1/max(f, 0.2)`, and `1/max(f, 0.2)**2`, after
-`predicted_means` blurs each one on the plan rows inside a band. `fit_band`
-is exported because, on the frozen pink band, the independent-bin mean risk
-of that reconstruction is lower than the WOSA mean, and the power-law level
-at the half-bin tone's neighbor is below the raw window leakage. The
-variance treats those bins as independent. It is not a coverage claim. The
-comparison is in `docs/handoffs/20261211_debiased-wosa.md`.
+`compute_spectrum` is still that WOSA mean, with a Kaiser window
+(`psll = 200`) by default. The comparisons in the next three paragraphs
+were scored against a Hann WOSA mean, the window `score_band` uses by
+default, on frozen plans with overlap 0.5, `order=-1`, `Jdes = 48`, and
+`Kdes = 40`. Scored with the default Kaiser window on the same rows, the
+WOSA mean risk is `5.474e-3` on the 2–8 Hz pink band and `3.340e-8` on
+the 8–64 Hz white band. The Hann values are `1.292e-3` and `3.501e-8`.
+On the pink rows the Kaiser main lobe reaches down to 0 Hz, where the
+floored `2/f` is largest, and the extra risk is almost all bias. The
+numbers are in `docs/handoffs/20261211m_review-findings.md`.
 
-`compute_spectrum` is still that Hann WOSA mean. `speckit/multitaper.py`
-averages three DPSS tapers (`NW = 2`, `sym=False`, `norm=2`) on those
-same plan rows. One taper's variance reduces to `_overlap_dof`. On the
-2–8 Hz pink band the mean risk is `2.21e-3`, above the Hann mean's
-`1.29e-3`, at the same 784599 segment-samples. The half-bin tone's
-squared level is `6.49e-3`, below the Hann leakage `1.79e-2`. The pink
-result leaves the module out of the package export. The comparison is
-in `docs/handoffs/20261211b_dynamic-multitaper.md`.
+`speckit/debias.py` fits three one-sided power laws, `1`,
+`1/max(f, 0.2)`, and `1/max(f, 0.2)**2`, after `predicted_means` blurs
+each one on the plan rows inside a band. `fit_band` is a model check,
+not an estimator: it takes the true one-sided spectrum as a function,
+because the target and the weights both come from it, and it cannot be
+applied to a measured `Gxx`. It is exported because, on the frozen pink
+band, the independent-bin mean risk of that reconstruction (`5.00e-4`) is
+lower than the Hann WOSA mean (`1.29e-3`), and the power-law level at the
+half-bin tone's neighbor is below the raw window leakage. The pink and
+white truths lie in the span of the basis, so the bias of the fit is zero
+there by construction. A flat level plus a Gaussian bump at 5 Hz, width
+0.3 Hz, has 7.43 times the Hann WOSA risk on the same band. Below 0.2 Hz
+the last two shapes are constant. A band whose column-scaled basis Gram
+matrix has a condition number above `1 / sqrt(eps)`, about `6.7e7`,
+raises `ValueError`. The 1–100 mHz band at `fs = 1` reaches `6.2e16`, and
+the frozen bands stay below `6.1e3`. The variance treats those bins as
+independent. It is not a coverage claim. The comparison is in
+`docs/handoffs/20261211_debiased-wosa.md`.
 
-`compute_spectrum` is still that Hann WOSA mean. `speckit/robust.py`
-replaces the average of the Hann replicates with the median of means of
-groups of 16. The one-sided replicate is `2 * |X|**2 / (fs * S2)`. The
-level is not divided by `ln(2)` or by the gamma median of a group mean.
-On one seeded white series, `fs = 256` and `N = 256 * 200`, the 8–64 Hz
-band errors are `2.68e-8` for the WOSA mean and `6.22e-8` for the robust
-level, at 921067 segment-samples. With 20 impulses of amplitude 50 the
-errors are `5.80e-5` and `5.53e-7`. The robust error is lower. The
-half-bin tone ratio is `1.000004`, above the midpoint of 1 and `ln(2)`.
-The names are exported. The default estimator remains the Hann mean. The
-comparison is in `docs/handoffs/20261211c_robust-replicates.md`.
+`speckit/multitaper.py` averages three DPSS tapers (`NW = 2`,
+`sym=False`, `norm=2`) on those same plan rows. One taper's variance
+reduces to `_overlap_dof`. On the 2–8 Hz pink band the mean risk is
+`2.211e-3`, above the Hann mean's `1.292e-3` and below the default
+Kaiser mean's `5.474e-3`, at the same 784599 segment-samples. On the
+8–64 Hz white band it is `1.946e-8`, below both `3.501e-8` (Hann) and
+`3.340e-8` (Kaiser). The half-bin tone's squared level is `6.49e-3`,
+below the Hann leakage `1.79e-2`. The maintainer keeps the module out of
+the package export: the frozen plan is not the default plan, which uses
+overlap 0.7658, `order=0`, `Jdes = 500`, and `Kdes = 100`, and that plan
+has not been scored. The comparison is in
+`docs/handoffs/20261211b_dynamic-multitaper.md`.
+
+`speckit/robust.py` replaces the average of the Hann replicates with the
+median of means of groups of 16. The one-sided replicate is
+`2 * |X|**2 / (fs * S2)`. The level is not divided by `ln(2)` or by the
+gamma median of a group mean. On one seeded white series, `fs = 256` and
+`N = 256 * 200`, the 8–64 Hz band errors are `2.68e-8` for the Hann WOSA
+mean and `6.22e-8` for the robust level, at 921067 segment-samples, so
+on clean noise the robust error is 2.3 times higher. With 20 impulses of
+amplitude 50 the errors are `5.80e-5` and `5.53e-7`, and the robust error
+is lower. The half-bin tone ratio is `1.000004`, above the midpoint of 1
+and `ln(2)`. The names are exported. The default estimator remains the
+Kaiser WOSA mean. The comparison is in
+`docs/handoffs/20261211c_robust-replicates.md`.
 
 `compute_spectrum` still returns `Gxx` for one channel and `Gxy` for
 two. `SpectrumResult.spectral_matrix` has shape `(nf, n_chan, n_chan)`.
@@ -160,29 +186,40 @@ singular input block on another row raises `ValueError` and is not
 replaced with a pseudoinverse. The checks are in
 `docs/handoffs/20261211e_miso-residual.md`.
 
+The next three paragraphs use one rule. SE is the standard error of the
+60-seed statistic. A prediction is rejected on a row when it is more than
+3 SE from the measurement. A prediction is selected on a row when its
+distance is smaller than every other prediction's distance by more than
+3 SE.
+
 On the well-conditioned model, seeds `1000` to `1059`, the mean of that
-uncorrected residual divided by `2 / fs` is `0.274` at row 2, `0.915` at
-row 12, and `1.005` at row 40. The predictions `1`, `1 - q / K`, and
-`1 - q / (nu / 2)`, with `q = 2`, are not separated by three standard
-errors of that 60-seed mean on those rows. None is selected.
-`residual_spectrum` is not multiplied by a factor. The comparison is in
-`docs/handoffs/20261211g_residual-bias.md`.
+uncorrected residual divided by `2 / fs` is `0.274` at row 2 (`K = 3`),
+`0.915` at row 12 (`K = 17`), and `1.005` at row 40 (`K = 511`). The
+predictions are `1`, `1 - q / K`, and `1 - q / (nu / 2)`, with `q = 2`.
+At row 2 the uncorrected `1` is 20.9 SE from the mean and is rejected.
+The residual there is low by a factor of about 3.6. The two finite-`K`
+predictions are 1.7 and 0.5 SE away and are not separated from each
+other. Rows 12 and 40 reject none; at row 12 the `1` is 2.9 SE away. No
+row selects a prediction. `residual_spectrum` is not multiplied by a
+factor. The comparison is in `docs/handoffs/20261211g_residual-bias.md`.
 
 On those same records the sample variance of the ratio, with divisor
 `59`, is `0.072630` at row 2, `0.052506` at row 12, and `0.002162` at
-row 40. The predictions `2 / nu`, `(K - q) / K**2`, and
-`(nu / 2 - q) / (nu / 2)**2` are not separated by three standard errors
-of that variance on those rows. None is selected. `residual_spectrum`
-is still the uncorrected complement. The comparison is in
-`docs/handoffs/20261211j_residual-variance.md`.
+row 40. The predictions are `2 / nu`, `(K - q) / K**2`, and
+`(nu / 2 - q) / (nu / 2)**2`. At row 2 the uncorrected `2 / nu = 0.355`
+is 12.5 SE from the variance and is rejected. The other two are 1.7 and
+1.3 SE away. Rows 12 and 40 reject none. No row selects a prediction.
+`residual_spectrum` is still the uncorrected complement. The comparison
+is in `docs/handoffs/20261211j_residual-variance.md`.
 
 On those same records the coverage of `2 / fs` by a 0.95 chi-square
 interval is `32/60`, `56/60`, and `57/60` at row 2 for degrees of
 freedom `nu`, `2(K - q)`, and `nu - 2q`. At row 12 the coverages are
 `55/60`, `55/60`, and `56/60`. At row 40 they are `57/60`, `56/60`,
-and `57/60`. Three nominal binomial standard errors of a 0.95 rate on
-60 trials do not separate one interval from the other two on every
-row. None is selected. `residual_spectrum` is still the uncorrected
+and `57/60`. SE is the nominal binomial value
+`sqrt(0.95 * 0.05 / 60) = 0.0281`. At row 2 the `nu` interval is
+14.8 SE low and is rejected. Rows 12 and 40 reject none. No row
+selects an interval. `residual_spectrum` is still the uncorrected
 complement. The comparison is in
 `docs/handoffs/20261211k_residual-interval.md`.
 
@@ -203,9 +240,20 @@ apply `W` to the series. The checks are in
 `rho`. With `p` the channel count,
 
 ```
-rho = 1 / (1 - K/p + K * real(trace(S @ S)) / real(trace(S))**2)
-S_star = (1 - rho) S + rho * (real(trace(S)) / p) I
+t1 = real(trace(S)),  t2 = real(trace(S @ S))
+excess = (p * t2 - t1**2) / (p * t1**2)
+rho = 1 / (1 + K * excess)
+S_star = (1 - rho) S + rho * (t1 / p) I
 ```
+
+That `rho` equals `1 / (1 - K/p + K * t2 / t1**2)`. For a Hermitian
+block `excess >= 0`, with equality on a multiple of `I`. A rounded
+`excess` in `[-4 * p * eps, 0)` is set to 0, so every scaled identity
+returns `rho = 1` and `S_star = S`. A value below that raises. The
+intensity is the paper's oracle formula with the sample `S` in place of
+the true matrix. When the true matrix is a multiple of `I`, the oracle
+intensity is 1 and the plug-in averages `0.56` at 3 channels and `0.51`
+at 10 channels, for `K` from 10 to 500.
 
 `S_star` stays one-sided. On three copies of the lock channel, row 2 has
 `rho = 1/3` and `lambda_min / trace = 1/9` after shrinkage. The raw
@@ -217,14 +265,36 @@ in `docs/handoffs/20261211h_spectral-shrinkage.md`.
 `coh` is still the ordinary coherence `|Gxy|**2 / (Gxx Gyy)`.
 `partial_coherence(spectral_matrix, K)` is separate. It forms the QLP
 precision `alpha * inv(S) + beta * I` and reads
-`|C[a, b]|**2 / (C[a, a] C[b, b])`. `alpha` and `beta` are returned
-and are not clipped. Rows with `K <= n_chan + 1` are NaN. A singular
-later row raises `ValueError`. On `[[2, 1], [1, 2]]` at `K = 10`,
-`alpha = 3/25`, `beta = 17/42`, and the off-diagonal partial coherence
-is `1764/259081`. On three independent channels the mean QLP partial
-coherence is `0.00497008`, below the raw-inverse mean `0.0350436`.
-`partial_coherence` does not call `shrunk_matrix`. The checks are in
-`docs/handoffs/20261211i_partial-coherence.md`.
+`|C[a, b]|**2 / (C[a, a] C[b, b])`. `alpha` and `beta` are returned as
+computed. Rows with `K <= n_chan + 1` are NaN. A singular later row
+raises `ValueError`. The paper's model requires `alpha > 0`, and the
+section VII trace estimator gives `alpha <= 0` on 55% to 79% of
+independent-channel blocks. There `C` need not be positive definite,
+and one seeded 5-channel block returned `3.87`. On a row with
+`alpha <= 0` the off-diagonal partial coherence is 0, the value at
+`alpha = 0`. On a row with `alpha > 0`, `beta > 0` too, so `C` is
+positive definite and every value lies in `[0, 1]`. On `[[2, 1], [1, 2]]`
+at `K = 10`, `alpha = 3/25`, `beta = 17/42`, and the off-diagonal partial
+coherence is `1764/259081`. On three independent channels the mean QLP
+partial coherence is `0.00181037`, below the raw-inverse mean
+`0.0350436`.
+
+`alpha` and `beta` minimize the precision loss `tr((C_hat @ S - I)**2)`,
+not the squared error of the partial coherence, and they shrink every
+value toward 0. With one coupled pair at true partial coherence 0.64,
+QLP has the higher summed squared error at 3 channels for `K` of 10, 20,
+and 50 (`0.174`, `0.056`, `0.011` against `0.063`, `0.019`, `0.005` for
+the raw inverse), and at 10 channels for `K = 40` (`0.24` against
+`0.088`). It has the lower error at true 0 and 0.09 in every cell, and
+at 10 channels with `K = 12` or 16. The paper's `K` counts independent
+replicates. Here `K` is the overlapped segment count. `partial_coherence`
+does not call `shrunk_matrix`. The checks are in
+`docs/handoffs/20261211i_partial-coherence.md` and
+`docs/handoffs/20261211m_review-findings.md`.
+
+`residual_spectrum`, `whitening_matrix`, and `partial_coherence` raise
+for the whole call when one row is singular. The maintainer kept that
+behavior over a NaN on the failing row.
 
 On the GRACE Follow-On LRI record `notebooks/data.mat`, array
 `RawPhase[:, 0]`, `N = 8273972` and `fs = 9.664`. The median one-sided
@@ -319,14 +389,16 @@ spectra, DC, and Nyquist are outside that claim.
   recovered from the DFT sum.
   `tests/integration/test_response_scheduler.py` scores the
   constant-length search against `vectorized_ltf_plan`.
-- `tests/unit/test_debias.py` checks the flat design-matrix column and the
-  white and pink coefficients. `tests/integration/test_debiased_wosa.py`
-  compares `fit_band` with `score_band` on those bands and on the half-bin
-  tone.
+- `tests/unit/test_debias.py` checks the flat design-matrix column, the
+  white and pink coefficients, and the refusal of the 1–100 mHz band.
+  `tests/integration/test_debiased_wosa.py` compares `fit_band` with
+  `score_band` on those bands, on the half-bin tone, and on the bump,
+  where the fit loses.
 - `tests/unit/test_multitaper.py` checks the flat identity, the one-taper
   reduction to `_overlap_dof`, and the no-overlap variance.
   `tests/integration/test_multitaper.py` scores the DPSS average against
-  `score_band` on the white, pink, and half-bin cases.
+  the Hann and the default Kaiser `score_band` on the white and pink
+  bands, and against the Hann leakage on the half-bin case.
 - `tests/unit/test_robust.py` checks that identical replicates return
   themselves and that 200 no-overlap trials land on the gamma median.
   `tests/integration/test_robust_replicates.py` scores the robust level
@@ -345,27 +417,36 @@ spectra, DC, and Nyquist are outside that claim.
   the channel swap, the NaN rows, and the refusal of three copies of one
   series. `tests/integration/test_whitening.py` prints the identity
   error on three independent channels.
+- `tests/integration/residual_study.py` runs the 60-seed simulation once
+  per session for the next three tests.
 - `tests/integration/test_residual_bias.py` recomputes the 60-seed
-  residual means. None of `1`, `1 - q / K`, and `1 - q / (nu / 2)` is
-  separated on rows 2, 12, and 40.
+  residual means. It asserts that `1` is rejected at row 2, that rows 12
+  and 40 reject none, and that no row selects one of `1`, `1 - q / K`,
+  and `1 - q / (nu / 2)`.
 - `tests/integration/test_residual_variance.py` recomputes the 60-seed
-  residual variances. None of `2 / nu`, `(K - q) / K**2`, and
-  `(nu / 2 - q) / (nu / 2)**2` is separated on rows 2, 12, and 40.
+  residual variances. It asserts that `2 / nu` is rejected at row 2,
+  that rows 12 and 40 reject none, and that no row selects one of
+  `2 / nu`, `(K - q) / K**2`, and `(nu / 2 - q) / (nu / 2)**2`.
 - `tests/integration/test_residual_interval.py` recomputes the 60-seed
-  residual coverages. None of the `nu`, `2(K - q)`, and `nu - 2q`
-  chi-square intervals is separated on rows 2, 12, and 40.
+  residual coverages. It asserts that the `nu` interval is rejected at
+  row 2, that rows 12 and 40 reject none, and that no row selects one of
+  the `nu`, `2(K - q)`, and `nu - 2q` chi-square intervals.
 - `tests/integration/test_grace_lri_floor.py` scores
   `notebooks/data.mat` on 1–3 Hz. The rectangular and Hann medians
   exceed the `HFT248D` median by more than 10, and Kaiser agrees with
-  `HFT248D` within a factor of 2. The test skips when that file is
-  absent.
-- `tests/unit/test_shrinkage.py` checks the scaled identity and the
-  rank-1 closed form. `tests/integration/test_shrinkage.py` checks that
-  three copies of one series become acceptable to `whitening_matrix`.
-- `tests/unit/test_partial_coherence.py` checks the identity and the
-  fractions `3/25`, `17/42`, and `1764/259081`.
+  `HFT248D` within a factor of 2. The test is marked `slow` and skips
+  when that file is absent.
+- `tests/unit/test_shrinkage.py` checks 28 scaled identities, the
+  refusal of a non-Hermitian block, and the rank-1 closed form.
+  `tests/integration/test_shrinkage.py` checks that three copies of one
+  series become acceptable to `whitening_matrix`.
+- `tests/unit/test_partial_coherence.py` checks the identity, the
+  fractions `3/25`, `17/42`, and `1764/259081`, the `alpha <= 0` rule,
+  and that 20000 seeded 5-channel blocks stay in `[0, 1]`.
   `tests/integration/test_partial_coherence.py` checks the raw inverse
-  against `coh` and the independent-channel means.
+  against `coh`, the independent-channel means, and the QLP wins and
+  losses against the raw inverse at true partial coherence 0, 0.09,
+  and 0.64.
 
 ## Key files
 
@@ -375,9 +456,9 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/core.py` — kernels, `_overlap_dof`, `segment_coefficients`
 - `speckit/schedulers.py` — `vectorized_ltf_plan`, `ltf_plan`
 - `speckit/plan_risk.py` — predicted row risk; not a scheduler name
-- `speckit/debias.py` — `fit_band`
-- `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays Hann WOSA
-- `speckit/robust.py` — median of Hann group means; the public spectrum stays the Hann WOSA mean
+- `speckit/debias.py` — `fit_band`, a model check that needs the true spectrum
+- `speckit/multitaper.py` — DPSS average on a fixed plan; the public mean stays the Kaiser WOSA mean
+- `speckit/robust.py` — median of Hann group means; the public spectrum stays the Kaiser WOSA mean
 - `speckit/matrix.py` — one-sided spectral matrix; `Gxx` and `Gxy` stay the pair spectra; `residual_spectrum` is its MISO residual; `whitening_matrix` is its Hermitian inverse square root; `shrunk_matrix` is the Hilbert-Schmidt plug-in; `partial_coherence` is the QLP partial coherence
 - `tests/direct_dft_oracle.py`
 - [spectrum-estimation.md](spectrum-estimation.md),

@@ -37,9 +37,12 @@
 """Median of Hann group means on the segments a plan already chose.
 
 ``import speckit`` exports ``robust_level``, ``robust_band``, and
-``RobustBand``. ``SpectrumAnalyzer`` still returns the Hann WOSA mean
-from ``vectorized_ltf_plan``. On the seeded white series with twenty
-impulses, the robust band error is lower than the WOSA error, and the
+``RobustBand``. ``SpectrumAnalyzer`` still returns its default WOSA mean
+from ``vectorized_ltf_plan``, which uses a Kaiser window with
+``psll = 200``. The comparison here is against a Hann WOSA mean of the
+same replicates, not against that default. On the seeded white series
+with twenty impulses, the robust band error is lower than the Hann WOSA
+error. On the same series without impulses it is 2.3 times higher. The
 half-bin tone stays with the WOSA level of the same replicates. The
 comparison is in ``docs/handoffs/20261211c_robust-replicates.md``.
 
