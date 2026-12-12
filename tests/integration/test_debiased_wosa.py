@@ -284,8 +284,9 @@ def test_measured_fit_loses_on_every_bump_seed():
 def test_package_exports_the_fit():
     """``fit_band`` needs the true spectrum, so it stays off the package.
 
-    The name is importable from ``speckit.debias``. Re-export waits on
-    ``docs/handoffs/20261212c_debias-from-data.md``.
+    The name is importable from ``speckit.debias``. The fit to a measured
+    ``Gxx`` was built in ``docs/handoffs/20261212c_debias-from-data.md``
+    and lost to the WOSA mean on the bump, so neither fit is re-exported.
     """
     for name in ("fit_band", "DebiasFit"):
         assert name not in speckit.__all__
