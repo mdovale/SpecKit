@@ -127,5 +127,73 @@ def test_independent_channels_shrink_partial_coherence():
     assert qlp < raw
 
 
+def _gamma_of(precision: np.ndarray) -> np.ndarray:
+    diag = np.einsum("...aa->...a", precision).real
+    return np.abs(precision) ** 2 / (diag[..., :, None] * diag[..., None, :])
+
+
+# QLP wins (True) or loses (False) against the raw inverse on the squared
+# error summed over channel pairs. Keys are (channels, mixing c, K). The
+# true partial coherence of the coupled pair is c**2: 0, 0.09, and 0.64.
+_QLP_WINS = {
+    (3, 0.0, 10): True,
+    (3, 0.0, 20): True,
+    (3, 0.0, 50): True,
+    (3, 0.3, 10): True,
+    (3, 0.3, 20): True,
+    (3, 0.3, 50): True,
+    (3, 0.8, 10): False,
+    (3, 0.8, 20): False,
+    (3, 0.8, 50): False,
+    (10, 0.0, 12): True,
+    (10, 0.0, 16): True,
+    (10, 0.0, 40): True,
+    (10, 0.3, 12): True,
+    (10, 0.3, 16): True,
+    (10, 0.3, 40): True,
+    (10, 0.8, 12): True,
+    (10, 0.8, 16): True,
+    (10, 0.8, 40): False,
+}
+
+
+def test_qlp_against_the_raw_inverse_on_a_coupled_pair():
+    """Complex Gaussian blocks, 4000 trials per cell, seed 1.
+
+    Channel 1 is ``c`` times channel 0 plus ``sqrt(1 - c**2)`` of its own
+    noise. The other channels are independent. QLP minimizes a loss on
+    the precision, not on the partial coherence, so it shrinks every
+    value toward 0. It wins at true 0 and 0.09, and at 10 channels with
+    ``K = 12`` or ``16``. It loses at true 0.64 with 3 channels at every
+    ``K``, and with 10 channels at ``K = 40``. Those losses are asserted
+    as losses.
+    """
+    rng = np.random.default_rng(1)
+    trials = 4000
+    outcome = {}
+    for p, counts in ((3, (10, 20, 50)), (10, (12, 16, 40))):
+        upper = np.triu_indices(p, 1)
+        for c in (0.0, 0.3, 0.8):
+            mixing = np.eye(p)
+            mixing[1, 0], mixing[1, 1] = c, np.sqrt(1.0 - c * c)
+            true = _gamma_of(np.linalg.inv(mixing @ mixing.T))[upper]
+            for count in counts:
+                z = rng.standard_normal((trials, count, p))
+                z = z + 1j * rng.standard_normal((trials, count, p))
+                z = z / np.sqrt(2.0) @ mixing.T
+                blocks = np.einsum("nka,nkb->nab", z, z.conj()) / count
+                qlp, _alpha, _beta = partial_coherence(blocks, np.full(trials, count))
+                raw = _gamma_of(np.linalg.inv(blocks))
+                qlp_off = qlp[:, upper[0], upper[1]]
+                assert np.all((qlp_off >= 0.0) & (qlp_off <= 1.0))
+                e_qlp = float(np.mean(np.sum((qlp_off - true) ** 2, axis=1)))
+                e_raw = float(
+                    np.mean(np.sum((raw[:, upper[0], upper[1]] - true) ** 2, axis=1))
+                )
+                print(f"p={p} c={c} K={count} raw {e_raw:.4g} QLP {e_qlp:.4g}")
+                outcome[(p, c, count)] = e_qlp < e_raw
+    assert outcome == _QLP_WINS
+
+
 def test_package_exports_partial_coherence():
     assert speckit.partial_coherence is partial_coherence

@@ -71,8 +71,10 @@ not changed. The checks are in
 ``docs/handoffs/20261211h_spectral-shrinkage.md``.
 
 ``partial_coherence`` reads partial coherence from the QLP precision
-``alpha * inv(S) + beta * I``. It does not call ``shrunk_matrix``.
-The checks are in ``docs/handoffs/20261211i_partial-coherence.md``.
+``alpha * inv(S) + beta * I``. On a row with ``alpha <= 0`` the
+off-diagonal partial coherence is 0. It does not call ``shrunk_matrix``.
+The checks are in ``docs/handoffs/20261211i_partial-coherence.md`` and
+``docs/handoffs/20261211m_review-findings.md``.
 """
 
 from __future__ import annotations
@@ -460,12 +462,30 @@ def shrunk_matrix(
 
         t1 = real(trace(S))
         t2 = real(trace(S @ S))
-        rho = 1 / (1 - K/p + K * t2 / t1**2)
+        excess = (p * t2 - t1**2) / (p * t1**2)
+        rho = 1 / (1 + K * excess)
         S_star = (1 - rho) S + rho * (t1 / p) I
 
+    That ``rho`` is the paper's ``1 / (1 - K/p + K * t2 / t1**2)``.
     ``S_star`` stays one-sided, in the same units as ``S``. ``rho`` is
     not clipped. The paper's ``K`` counts independent replicates. Here
     ``K`` is the segment count, including overlapped segments.
+
+    For a Hermitian block ``excess >= 0``, with equality on a multiple of
+    ``I``. ``t1`` sums ``p`` terms and ``t2`` sums ``p**2`` products, so on
+    a block close to ``c * I`` the rounded ``excess`` is within about
+    ``4 * eps`` of its exact value. A value in ``[-4 * p * eps, 0)`` is set
+    to 0, so a scaled identity returns ``rho = 1``. A value below
+    ``-4 * p * eps`` raises.
+
+    Equation (8) is the oracle intensity, written for the true matrix.
+    This function puts the sample ``S`` in its place. ``tr(S @ S)``
+    overestimates the true ``tr(Sigma @ Sigma)`` by about
+    ``tr(Sigma)**2 / K``, so the plug-in ``rho`` is low. When the true
+    matrix is a multiple of ``I`` the oracle intensity is 1. Over 4000
+    complex Gaussian draws the plug-in averages ``0.56`` at 3 channels and
+    ``0.51`` at 10 channels, for ``K`` from 10 to 500. This function does
+    not claim the oracle Hilbert-Schmidt risk.
 
     Parameters
     ----------
@@ -491,7 +511,7 @@ def shrunk_matrix(
         If ``matrix`` is not ``(nf, n_chan, n_chan)`` with
         ``n_chan >= 1``, if ``counts`` is not ``(nf,)`` with every entry
         at least 1, or if a row with ``K >= n_chan`` has ``trace <= 0``,
-        a denominator below 1, or an intensity outside ``(0, 1]``.
+        ``excess < -4 * p * eps``, or an intensity outside ``(0, 1]``.
     """
     blocks = np.asarray(matrix, dtype=np.complex128)
     if blocks.ndim != 3 or blocks.shape[1] != blocks.shape[2] or blocks.shape[1] < 1:
@@ -507,6 +527,7 @@ def shrunk_matrix(
     out = np.full(blocks.shape, np.nan, dtype=np.complex128)
     rho = np.full(int(blocks.shape[0]), np.nan, dtype=np.float64)
     eye = np.eye(n_chan, dtype=np.complex128)
+    tol = 4.0 * n_chan * float(np.finfo(np.float64).eps)
     for index in range(int(blocks.shape[0])):
         if int(segments[index]) < n_chan:
             continue
@@ -515,11 +536,15 @@ def shrunk_matrix(
         if not t1 > 0.0:
             raise ValueError(f"spectral matrix at row {index} has trace {t1!r} <= 0.")
         t2 = float(np.real(np.trace(gram @ gram)))
-        denom = (
-            1.0 - float(segments[index]) / n_chan + float(segments[index]) * t2 / t1**2
-        )
-        if not denom >= 1.0:
-            raise ValueError(f"shrinkage denominator at row {index} is {denom!r} < 1.")
+        excess = (n_chan * t2 - t1**2) / (n_chan * t1**2)
+        if excess < 0.0:
+            if not excess >= -tol:
+                raise ValueError(
+                    f"shrinkage excess at row {index} is {excess!r} < -{tol!r}; "
+                    "the block is not Hermitian."
+                )
+            excess = 0.0
+        denom = 1.0 + float(segments[index]) * excess
         intensity = 1.0 / denom
         if not 0.0 < intensity <= 1.0:
             raise ValueError(
@@ -534,7 +559,8 @@ def _gamma_from_precision(precision: np.ndarray) -> np.ndarray:
     """Partial coherence of one Hermitian precision matrix.
 
     Off-diagonal entry ``(a, b)`` is ``|C[a, b]|**2 / (C[a, a] C[b, b])``.
-    The diagonal is 1. The caller has already required a positive diagonal.
+    The diagonal is 1. The caller passes a positive-definite matrix, so every
+    off-diagonal value lies in ``[0, 1]``.
     """
     diag = np.real(np.diag(precision))
     size = int(precision.shape[0])
@@ -568,9 +594,41 @@ def partial_coherence(
         beta = (p / (D * t1)) * (c0 - q)
 
     The partial coherence is ``|C[a, b]|**2 / (C[a, a] C[b, b])``, and
-    the diagonal is 1. ``alpha`` is not clipped. On a multiple of ``I``
-    it can be negative, and the partial coherence is still 0. The
-    moments need ``K > p + 1``. Rows with fewer segments are NaN.
+    the diagonal is 1. The moments need ``K > p + 1``. Rows with fewer
+    segments are NaN.
+
+    The paper's model requires ``alpha > 0``. With the true traces that
+    holds, but the section VII trace estimator can push ``p * r - 1``
+    below 0. On independent unit-variance channels ``alpha < 0`` on 55% to
+    79% of blocks, from 10 channels down to 2, at any ``K``. A negative
+    ``alpha`` makes ``C = beta * I - |alpha| * inv(S)``, which need not be
+    positive definite, and the ratio above can then exceed 1. On a row
+    with ``alpha <= 0`` this function sets every off-diagonal partial
+    coherence to 0, the value of ``C`` at ``alpha = 0``. Remark 2 of the
+    paper reads ``p * r - 1`` as a sphericity statistic, so a negative
+    value says the block is consistent with a multiple of ``I``. On a row
+    with ``alpha > 0``, ``beta > 0`` as well, so ``C`` is positive definite
+    and every off-diagonal value lies in ``[0, 1]``. ``alpha`` and ``beta``
+    are returned as computed.
+
+    ``alpha`` and ``beta`` minimize the expected precision loss
+    ``tr((C_hat @ S - I)**2)`` (Lemma 5), not the squared error of the
+    partial coherence. Adding ``beta * I`` shrinks every partial coherence
+    toward 0. That helps when the true value is small, or when ``K`` is
+    close to ``p``, and hurts at strong coupling with many segments. With
+    one coupled pair at true partial coherence 0.64 and 4000 complex
+    Gaussian trials per cell, the squared error summed over channel pairs
+    is:
+
+    - 3 channels: QLP ``0.174``, ``0.056``, ``0.011`` against the raw
+      inverse ``0.063``, ``0.019``, ``0.005`` at ``K = 10``, ``20``, ``50``
+    - 10 channels: QLP ``0.41``, ``0.38``, ``0.24`` against ``4.45``,
+      ``1.27``, ``0.088`` at ``K = 12``, ``16``, ``40``
+
+    At true 0 and 0.09 QLP has the lower error in every one of those cells.
+    The paper's ``K`` counts independent replicates. Here ``K`` is the
+    segment count, including overlapped segments. On overlapped plans
+    ``nu / 2`` is about 10% below ``K``.
 
     Parameters
     ----------
@@ -584,7 +642,8 @@ def partial_coherence(
     Returns
     -------
     gamma : (nf, n_chan, n_chan) ndarray
-        Partial coherence. Rows with ``K <= n_chan + 1`` are NaN.
+        Partial coherence, in ``[0, 1]``. Rows with ``K <= n_chan + 1`` are
+        NaN. Rows with ``alpha <= 0`` are the identity.
     alpha, beta : (nf,) ndarray
         QLP coefficients. NaN on the same rows. They are not clipped.
 
@@ -593,9 +652,8 @@ def partial_coherence(
     ValueError
         If ``matrix`` is not ``(nf, n_chan, n_chan)`` with
         ``n_chan >= 1``, if ``counts`` is not ``(nf,)`` with every entry
-        at least 1, or if a row with ``K > n_chan + 1`` is singular,
-        has ``D <= 0``, or has a non-positive precision diagonal. The
-        singular test is ``trace <= 0`` or
+        at least 1, or if a row with ``K > n_chan + 1`` is singular or has
+        ``D <= 0``. The singular test is ``trace <= 0`` or
         ``lambda_min < sqrt(eps) * trace``. That row is not replaced
         with a pseudoinverse.
     """
@@ -638,14 +696,11 @@ def partial_coherence(
             raise ValueError(f"QLP denominator at row {index} is {denom!r} <= 0.")
         scale = (n_chan * ratio - 1.0) / denom
         offset = (n_chan / (denom * t1)) * (weight - level)
-        precision = scale * np.linalg.inv(gram) + offset * eye
-        diagonal = np.real(np.diag(precision))
-        smallest_diag = float(np.min(diagonal))
-        if not smallest_diag > 0.0:
-            raise ValueError(
-                f"precision diagonal at row {index} has minimum {smallest_diag!r} <= 0."
-            )
-        gamma[index] = _gamma_from_precision(precision)
+        if scale > 0.0:
+            precision = scale * np.linalg.inv(gram) + offset * eye
+            gamma[index] = _gamma_from_precision(precision)
+        else:
+            gamma[index] = np.eye(n_chan, dtype=np.float64)
         alpha[index] = scale
         beta[index] = offset
     return gamma, alpha, beta

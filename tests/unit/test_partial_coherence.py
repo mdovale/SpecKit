@@ -94,6 +94,36 @@ def test_rows_at_or_below_the_moment_bound_are_nan():
     assert abs(float(gamma[3, 0, 1])) <= 1e-12
 
 
+def test_negative_alpha_gives_zero_partial_coherence():
+    """``[[2, 0.1], [0.1, 2]]`` at ``K = 10`` has ``alpha < 0``.
+
+    The block is close to ``2 I``. The off-diagonal partial coherence is
+    set to 0, and ``alpha`` is returned with its sign.
+    """
+    gram = np.array([[2.0, 0.1], [0.1, 2.0]], dtype=np.complex128)
+    gamma, alpha, beta = partial_coherence(gram[None], np.array([10]))
+    assert float(alpha[0]) < 0.0
+    assert float(beta[0]) > 0.0
+    assert np.array_equal(gamma[0], np.eye(2))
+
+
+def test_seeded_blocks_stay_in_the_unit_interval():
+    """20000 independent 5-channel blocks at ``K = 7``, seed 0.
+
+    Before the ``alpha <= 0`` rule, block 9509 had ``alpha = -0.0126``, an
+    indefinite precision, and a partial coherence of ``3.87``.
+    """
+    rng = np.random.default_rng(0)
+    p, count, n = 5, 7, 20000
+    z = rng.standard_normal((n, count, p)) + 1j * rng.standard_normal((n, count, p))
+    blocks = np.einsum("nka,nkb->nab", z / np.sqrt(2), z.conj() / np.sqrt(2)) / count
+    gamma, alpha, _beta = partial_coherence(blocks, np.full(n, count))
+    off = gamma[:, ~np.eye(p, dtype=bool)]
+    assert float(alpha[9509]) < 0.0
+    assert np.all(off[9509] == 0.0)
+    assert np.all((off >= 0.0) & (off <= 1.0))
+
+
 def test_nonpositive_trace_is_rejected():
     with pytest.raises(ValueError, match=r"trace"):
         partial_coherence(np.zeros((1, 2, 2)), np.array([10]))

@@ -52,6 +52,27 @@ def test_scaled_identity_is_unchanged():
     assert np.max(np.abs(shrunk[0] - gram)) <= 1e-12
 
 
+@pytest.mark.parametrize("p", [2, 3, 5, 7])
+@pytest.mark.parametrize("c", [0.1, 0.3, 0.7, 1.0 / 3.0, 2.2, 1e-7, 123.456])
+def test_every_scaled_identity_has_unit_intensity(c, p):
+    """``c I`` at ``K = 1000`` returns ``rho = 1`` and ``S_star = S``.
+
+    Before the ``excess`` clamp, 7 of these 28 blocks raised because the
+    old denominator rounded a few ulps below 1.
+    """
+    gram = c * np.eye(p, dtype=np.complex128)
+    shrunk, rho = shrunk_matrix(gram[None], np.array([1000]))
+    assert abs(float(rho[0]) - 1.0) <= 1e-12
+    assert np.max(np.abs(shrunk[0] - gram)) <= 1e-12 * c
+
+
+def test_non_hermitian_block_is_rejected():
+    """A block with ``p * t2 < t1**2`` far beyond rounding raises."""
+    gram = np.array([[1.0, 1.0], [-1.0, 1.0]], dtype=np.complex128)
+    with pytest.raises(ValueError, match=r"not Hermitian"):
+        shrunk_matrix(gram[None], np.array([10]))
+
+
 def test_rank_one_matches_the_closed_form():
     """``[[2, 2], [2, 2]]`` with ``K = 2`` shrinks to ``[[2, 1], [1, 2]]``."""
     gram = np.full((2, 2), 2.0, dtype=np.complex128)
