@@ -91,6 +91,14 @@ def siso_data(reproducible_rng):
 
 
 @pytest.fixture(scope="session")
+def residual_study():
+    """The 60-seed MISO residual simulation, run once per session."""
+    from tests.integration.residual_study import simulate
+
+    return simulate()
+
+
+@pytest.fixture(scope="session")
 def multiprocessing_pool():
     """Provides a multiprocessing pool that is properly closed."""
     with mp.Pool() as pool:

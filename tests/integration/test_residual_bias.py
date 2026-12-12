@@ -42,100 +42,76 @@ import numpy as np
 import pytest
 
 import speckit
-from speckit import compute_spectrum, residual_spectrum
+from tests.integration.residual_study import (
+    DIGITS,
+    N_SEEDS,
+    NU,
+    NU_DIGITS,
+    ROWS,
+    K,
+    Q,
+    rejected,
+    selected,
+)
 
-_FS = 200.0
-_LEVEL = 2.0 / _FS
-_ROWS = (2, 12, 40)
-_DIGITS = {2: "0.274", 12: "0.915", 40: "1.005"}
-_K = {2: 3, 12: 17, 40: 511}
-_NU = {
-    2: 5.63060619547261,
-    12: 30.64851787743483,
-    40: 916.0976075212957,
-}
-_Q = 2
-_N_SEEDS = 60
-
-
-def _ratios():
-    """Mean residual over seeds ``1000`` to ``1059``, divided by ``2 / fs``."""
-    ratios = []
-    counts = None
-    dof = None
-    for seed in range(1000, 1000 + _N_SEEDS):
-        rng = np.random.default_rng(seed)
-        x = rng.standard_normal(4096)
-        y = rng.standard_normal(4096)
-        noise = rng.standard_normal(4096)
-        output = 0.5 * x + 0.25 * y + noise
-        result = compute_spectrum(
-            np.vstack([x, y, output]),
-            _FS,
-            Jdes=64,
-            Kdes=20,
-            order=-1,
-        )
-        residual = residual_spectrum(result.spectral_matrix, result.K)
-        if counts is None:
-            counts = np.asarray(result.K)
-            dof = np.asarray(result.nu)
-        ratios.append(residual / _LEVEL)
-    return np.asarray(ratios), counts, dof
+_REJECTED = {2: ["1"], 12: [], 40: []}
 
 
 def _predictions(k: float, nu: float) -> dict:
     return {
         "1": 1.0,
-        "1-q/K": 1.0 - _Q / k,
-        "1-q/(nu/2)": 1.0 - _Q / (nu / 2.0),
+        "1-q/K": 1.0 - Q / k,
+        "1-q/(nu/2)": 1.0 - Q / (nu / 2.0),
     }
 
 
-def _separated(errors: dict, se: float, name: str) -> bool:
-    return all(
-        errors[name] + 3.0 * se < errors[other] for other in errors if other != name
-    )
-
-
-def test_sixty_seed_means_select_no_factor():
+def test_sixty_seed_means_reject_the_uncorrected_level_at_row_2(residual_study):
     """Rows 2, 12, and 40 of the well-conditioned model.
 
-    The three-digit means are ``0.274``, ``0.915``, and ``1.005``. A
-    prediction is selected only when it beats both others by more than
-    three standard errors on every one of those rows. None does.
+    The three-digit means of residual / (2/fs) are ``0.274``, ``0.915``,
+    and ``1.005``. SE is the standard error of the 60-seed mean. On each
+    row the test does two things:
+
+    - It rejects every prediction more than 3 SE from the mean. At row 2
+      (``K = 3``) the uncorrected ``1`` is about 21 SE away and is
+      rejected. Rows 12 and 40 reject none. At row 12 the ``1`` is 2.9 SE
+      away.
+    - It selects a prediction only when its distance is smaller than
+      every other prediction's distance by more than 3 SE. No row
+      selects one. At row 2, ``1 - q/K`` and ``1 - q/(nu/2)`` are within
+      1.7 SE of the mean and of each other.
+
     ``residual_spectrum`` is the uncorrected complement.
     """
-    ratios, counts, dof = _ratios()
+    ratios, counts, dof = (
+        residual_study.ratios,
+        residual_study.counts,
+        residual_study.dof,
+    )
     mean = np.mean(ratios, axis=0)
     deviation = np.std(ratios, axis=0, ddof=1)
-    selected = []
-    for row in _ROWS:
-        assert f"{mean[row]:.3f}" == _DIGITS[row]
-        assert int(counts[row]) == _K[row]
-        assert dof[row] == pytest.approx(_NU[row], rel=1e-12)
-        assert (
-            format(float(dof[row]), ".6g")
-            == {
-                2: "5.63061",
-                12: "30.6485",
-                40: "916.098",
-            }[row]
-        )
+    rejections = {}
+    selections = []
+    for row in ROWS:
+        assert f"{mean[row]:.3f}" == DIGITS[row]
+        assert int(counts[row]) == K[row]
+        assert dof[row] == pytest.approx(NU[row], rel=1e-12)
+        assert format(float(dof[row]), ".6g") == NU_DIGITS[row]
         predictions = _predictions(float(counts[row]), float(dof[row]))
-        errors = {
+        distances = {
             name: abs(float(mean[row]) - value) for name, value in predictions.items()
         }
-        se = float(deviation[row]) / np.sqrt(_N_SEEDS)
+        se = float(deviation[row]) / np.sqrt(N_SEEDS)
         print(
             f"row {row} K={int(counts[row])} nu={dof[row]:.16g} "
             f"mean={mean[row]:.6g} s={deviation[row]:.6g}"
         )
-        for name, error in errors.items():
-            print(f"  |mean-({name})|={error:.6g}")
-        winners = [name for name in predictions if _separated(errors, se, name)]
-        if len(winners) == 1:
-            selected.append(winners[0])
-    assert selected == []
+        for name, distance in distances.items():
+            print(f"  |mean-({name})|={distance:.6g} = {distance / se:.1f} SE")
+        rejections[row] = rejected(distances, se)
+        selections.extend(selected(distances, se))
+    assert rejections == _REJECTED
+    assert selections == []
+    print("rejected", rejections)
     print("selected none")
     assert not hasattr(speckit, "residual_mean_scale")
