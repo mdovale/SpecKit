@@ -32,6 +32,13 @@ and gets at least a minor version bump.
   `compute_spectrum` is still its default Kaiser WOSA mean
   (`psll = 200`), and `vectorized_ltf_plan` is still the default
   scheduler.
+- `speckit.debias.fit_measured_band` fits the same three blurred power
+  laws to a measured Hann `Gxx`, with weights `nu / (2 * Gxx**2)` from
+  that measurement. It does not take the true spectrum. On a 2–8 Hz flat
+  level plus a Gaussian bump at 5 Hz, its band error is higher than the
+  measured WOSA mean's on all of seeds 0 to 99 (ratio of means 2.11), so
+  it is not on `import speckit`. See
+  `docs/handoffs/20261212c_debias-from-data.md`.
 - `SpectralPlan` is an immutable copy of a scheduler dict plus the window,
   detrend order, resolved overlap, missing-sample policy, and the one-sided
   `X*conj(Y)` convention. `SpectrumAnalyzer.plan()` still returns the dict.

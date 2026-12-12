@@ -38,10 +38,12 @@
 
 from __future__ import annotations
 
+import inspect
+
 import numpy as np
 import pytest
 
-from speckit.debias import design_matrix, fit_band
+from speckit.debias import design_matrix, fit_band, fit_measured_band
 from speckit.schedulers import vectorized_ltf_plan
 
 _SCHEDULER = {
@@ -138,3 +140,75 @@ def test_other_detrend_orders_raise():
     plan = vectorized_ltf_plan(N=2**16, fs=256.0, **_SCHEDULER)
     with pytest.raises(ValueError, match="order=-1"):
         fit_band(plan, 256.0, 2.0, 8.0, _pink, order=0)
+
+
+def _noiseless_measurement(plan: dict, fs: float, f_min: float, f_max: float, c):
+    """Full-plan ``gxx`` and ``nu`` whose band rows are the blurred ``c``.
+
+    Rows outside the band hold 1, which the fit does not read.
+    """
+    freqs = np.asarray(plan["f"], dtype=np.float64)
+    keep = np.flatnonzero((freqs >= f_min) & (freqs <= f_max))
+    _, matrix, nu, _ = design_matrix(plan, fs, f_min, f_max)
+    gxx = np.ones(freqs.size)
+    gxx[keep] = matrix @ np.asarray(c, dtype=np.float64)
+    nu_full = np.ones(freqs.size)
+    nu_full[keep] = nu
+    return gxx, nu_full
+
+
+def test_measured_fit_takes_no_spectrum_callable():
+    """The inputs are the plan, the band, and the measured arrays."""
+    names = list(inspect.signature(fit_measured_band).parameters)
+    assert names == ["plan", "fs", "f_min", "f_max", "gxx", "nu", "order"]
+
+
+def test_noiseless_measurement_returns_the_model_check():
+    """A ``gxx`` equal to the blurred ``2 * B1`` gives ``fit_band``'s answer.
+
+    With no noise, the target is ``A @ c`` and the weights are the ones
+    ``fit_band`` builds from the true spectrum, so both return ``(0, 2, 0)``
+    at the tolerance of the pink test above.
+    """
+    fs = 256.0
+    plan = vectorized_ltf_plan(N=2**16, fs=fs, **_SCHEDULER)
+    gxx, nu = _noiseless_measurement(plan, fs, 2.0, 8.0, (0.0, 2.0, 0.0))
+    measured = fit_measured_band(plan, fs, 2.0, 8.0, gxx, nu)
+    model = fit_band(plan, fs, 2.0, 8.0, _pink)
+    assert measured.coefficients == pytest.approx(model.coefficients, abs=1e-12)
+    assert measured.coefficients[1] == pytest.approx(2.0, rel=1e-12)
+    assert measured.condition == pytest.approx(model.condition, rel=1e-9)
+    assert measured.segment_samples == model.segment_samples == 784599
+
+
+def test_measured_fit_refuses_bad_inputs():
+    """Non-positive ``gxx``, the wrong length, and a non-Hann ``nu`` raise."""
+    fs = 256.0
+    plan = vectorized_ltf_plan(N=2**16, fs=fs, **_SCHEDULER)
+    gxx, nu = _noiseless_measurement(plan, fs, 2.0, 8.0, (0.0, 2.0, 0.0))
+    freqs = np.asarray(plan["f"], dtype=np.float64)
+    inside = int(np.flatnonzero((freqs >= 2.0) & (freqs <= 8.0))[0])
+    bad = gxx.copy()
+    bad[inside] = 0.0
+    with pytest.raises(ValueError, match="positive"):
+        fit_measured_band(plan, fs, 2.0, 8.0, bad, nu)
+    with pytest.raises(ValueError, match="one per plan frequency"):
+        fit_measured_band(plan, fs, 2.0, 8.0, gxx[:-1], nu)
+    with pytest.raises(ValueError, match="Hann"):
+        fit_measured_band(plan, fs, 2.0, 8.0, gxx, nu * 1.01)
+    with pytest.raises(ValueError, match="order=-1"):
+        fit_measured_band(plan, fs, 2.0, 8.0, gxx, nu, order=0)
+
+
+def test_measured_fit_refuses_the_band_below_the_floor():
+    """1–100 mHz at ``fs = 1`` raises through the same condition limit."""
+    fs = 1.0
+    plan = vectorized_ltf_plan(N=2**16, fs=fs, **_SCHEDULER)
+    freqs = np.asarray(plan["f"], dtype=np.float64)
+    keep = np.flatnonzero((freqs >= 1e-3) & (freqs <= 1e-1))
+    _, _, nu_band, _ = design_matrix(plan, fs, 1e-3, 1e-1)
+    nu = np.ones(freqs.size)
+    nu[keep] = nu_band
+    gxx = 2.0 / np.maximum(freqs, 1e-4)
+    with pytest.raises(ValueError, match=r"not separable"):
+        fit_measured_band(plan, fs, 1e-3, 1e-1, gxx, nu)

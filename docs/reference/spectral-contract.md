@@ -33,7 +33,8 @@ submodules and are not on `import speckit`. Each returns to the package
 only through a gated note:
 
 - the scheduler search: `docs/handoffs/20261212b_default-plan-risk.md`
-- a debias from a measured `Gxx`: `docs/handoffs/20261212c_debias-from-data.md`
+- a debias from a measured `Gxx`: `docs/handoffs/20261212c_debias-from-data.md`.
+  The fit was built and lost on the bump, so it stays off the package
 - the DPSS average of measured segments:
   `docs/handoffs/20261212d_multitaper-on-samples.md`
 - the robust level: no gated note. A correction that changes its estimand
@@ -176,8 +177,8 @@ mean risk of that reconstruction (`5.00e-4`) is lower than the Hann WOSA
 mean (`1.29e-3`), and the power-law level at the half-bin tone's neighbor
 is below the raw window leakage. `fit_band` and `DebiasFit` are imported
 from `speckit.debias` and are not on `import speckit`, because a fit that
-needs the true spectrum is not an estimate from data. A fit to a measured
-`Gxx` is specified in `docs/handoffs/20261212c_debias-from-data.md`. The pink and
+needs the true spectrum is not an estimate from data. The fit to a measured
+`Gxx` is the next paragraph. The pink and
 white truths lie in the span of the basis, so the bias of the fit is zero
 there by construction. A flat level plus a Gaussian bump at 5 Hz, width
 0.3 Hz, has 7.43 times the Hann WOSA risk on the same band. Below 0.2 Hz
@@ -187,6 +188,31 @@ raises `ValueError`. The 1–100 mHz band at `fs = 1` reaches `6.2e16`, and
 the frozen bands stay below `6.1e3`. The variance treats those bins as
 independent. It is not a coverage claim. The comparison is in
 `docs/handoffs/20261211_debiased-wosa.md`.
+
+`fit_measured_band(plan, fs, f_min, f_max, gxx, nu)` fits the same three
+blurred shapes to a measured spectrum. `gxx` and `nu` are the
+`compute_spectrum` result on that plan with a Hann window at `order=-1`.
+The target is `gxx` and the weight is `nu / (2 * gxx**2)`. The true
+spectrum is not an input. A `nu` that is not the Hann overlap degrees of
+freedom of the plan rows raises, and so does the 1–100 mHz band. The
+series below are seeded Gaussian series shaped to a one-sided `G` on the
+frozen Hann plans. Each score is the band mean of `(level - G)**2` for
+the fit and for the measured WOSA mean, on the same rows.
+
+- On white 8–64 Hz (seed 20261212) the errors are `1.61e-8` for the fit
+  and `4.36e-8` for the WOSA mean.
+- On pink 2–8 Hz they are `2.11e-5` and `2.11e-4`.
+- On the bump, the fit's error is `1.51e-2` against `6.72e-3`, 2.24 times
+  higher. Over seeds 0 to 99 the fit's error is higher on every seed, and
+  the ratio of the mean errors is 2.11.
+
+The bump is outside the span of the basis, so the fit keeps a bias that
+the WOSA mean does not have. Adding the WOSA variance `2 * G**2 / nu` to
+the fit's error and comparing with `score_band` gives 7.13 on the bump.
+The fit already contains the noise, though, so that sum counts the
+variance twice. The bump loss decides the export. `fit_measured_band`
+is imported from `speckit.debias` and is not on `import speckit`. The
+comparison is in `docs/handoffs/20261212c_debias-from-data.md`.
 
 `speckit/multitaper.py` averages three DPSS tapers (`NW = 2`,
 `sym=False`, `norm=2`) on those same plan rows. One taper's variance
@@ -457,10 +483,16 @@ spectra, DC, and Nyquist are outside that claim.
   constant-length search against `vectorized_ltf_plan` on the frozen
   Hann plan, and locks the three default-plan risks and sample counts.
 - `tests/unit/test_debias.py` checks the flat design-matrix column, the
-  white and pink coefficients, and the refusal of the 1–100 mHz band.
+  white and pink coefficients, and the refusal of the 1–100 mHz band. It
+  checks that `fit_measured_band` takes no spectrum callable, returns
+  `fit_band`'s coefficients on a noiseless `gxx`, and refuses bad inputs
+  and the 1–100 mHz band.
   `tests/integration/test_debiased_wosa.py` compares `fit_band` with
   `score_band` on those bands, on the half-bin tone, and on the bump,
-  where the fit loses.
+  where the fit loses. It scores `fit_measured_band` on seeded white,
+  pink, and bump series. The in-span coefficients must lie within 3
+  standard deviations of the 100-seed scatter. On the bump the fit must
+  lose on one seed and on all of seeds 0 to 99.
 - `tests/unit/test_multitaper.py` checks the flat identity, the one-taper
   reduction to `_overlap_dof`, and the no-overlap variance.
   `tests/integration/test_multitaper.py` scores the DPSS average against

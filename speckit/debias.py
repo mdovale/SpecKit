@@ -68,6 +68,15 @@ The variance treats the scored bins as independent. Neighboring bins share
 samples, so this variance is a lower bound on the variance of a sum across
 the band. It is the same approximation ``row_risk`` uses. It is not a
 coverage claim.
+
+``fit_measured_band`` is the estimate from data. It takes the measured
+Hann ``Gxx`` and ``nu`` of the same plan and uses them as the target and
+the weights ``nu / (2 * Gxx**2)``. It does not receive the true spectrum.
+On the frozen 2–8 Hz bump, its band error against the true bump is 2.24
+times the error of the measured WOSA mean on one seeded series, and
+higher on every one of seeds 0 to 99. It is imported from this module and
+is not on ``import speckit``. The comparison is in
+``docs/handoffs/20261212c_debias-from-data.md``.
 """
 
 from __future__ import annotations
@@ -76,6 +85,7 @@ from dataclasses import dataclass
 from typing import Dict, Tuple
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from speckit.core import _overlap_dof
 from speckit.plan_risk import Spectrum, leaked_density, predicted_means
@@ -107,6 +117,33 @@ class DebiasFit:
     f: np.ndarray
     g_hat: np.ndarray
     risks: np.ndarray
+
+
+@dataclass(frozen=True)
+class MeasuredFit:
+    """Power-law coefficients fitted to a measured one-sided spectrum.
+
+    ``coefficients`` is ``(c0, c1, c2)`` in the original basis.
+    ``covariance`` is the inverse of ``A.T @ W @ A`` with the measured
+    weights ``nu / (2 * Gxx**2)``. It treats the scored bins as
+    independent, so it is a lower bound on the scatter of the
+    coefficients. ``condition`` is ``cond(A.T @ W @ A)`` before column
+    scaling. ``g_hat`` is the unblurred reconstruction at ``f``.
+    ``gxx`` and ``nu`` are the measured values on those rows. ``minimum``
+    is the smallest value of ``g_hat``, with no floor applied.
+    """
+
+    coefficients: np.ndarray
+    covariance: np.ndarray
+    condition: float
+    rank: int
+    segment_samples: int
+    n_bins: int
+    minimum: float
+    f: np.ndarray
+    g_hat: np.ndarray
+    gxx: np.ndarray
+    nu: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -406,6 +443,101 @@ def fit_band(
         f=freqs,
         g_hat=np.ascontiguousarray(reconstructed, dtype=np.float64),
         risks=np.ascontiguousarray(risks, dtype=np.float64),
+    )
+
+
+def fit_measured_band(
+    plan: dict,
+    fs: float,
+    f_min: float,
+    f_max: float,
+    gxx: ArrayLike,
+    nu: ArrayLike,
+    order: int = -1,
+) -> MeasuredFit:
+    """Fit the three blurred power laws to a measured spectrum on one band.
+
+    ``gxx`` is the one-sided ``Gxx`` that ``compute_spectrum`` returned on
+    ``plan`` with a Hann window at ``order=-1``, and ``nu`` is that
+    result's ``nu``. Both have one entry per plan frequency. The design
+    matrix is ``design_matrix`` of the same plan. The target on row ``j``
+    is ``gxx[j]``, and the weight is ``nu[j] / (2 * gxx[j]**2)``. The true
+    spectrum is not an input.
+
+    The reconstruction is the unblurred ``c0*B0 + c1*B1 + c2*B2``. It is
+    not clipped, so a negative ``minimum`` is returned as computed. The
+    weights come from the same ``gxx`` as the target, so a row that is
+    low by chance gets more weight. The covariance treats neighboring
+    bins as independent and is a lower bound. This function does not
+    replace ``compute_spectrum``.
+
+    Parameters
+    ----------
+    plan : dict
+        Scheduler output with ``f``, ``L``, and ``D``. It must be the plan
+        ``gxx`` was measured on.
+    fs : float
+        Sampling frequency in Hz.
+    f_min, f_max : float
+        Inclusive band in Hz.
+    gxx : array-like
+        Measured one-sided PSD, one value per plan frequency.
+    nu : array-like
+        Overlap degrees of freedom of that measurement, one value per plan
+        frequency.
+    order : int, optional
+        Detrend order. Only ``-1`` (window only, no polynomial) is available.
+
+    Returns
+    -------
+    MeasuredFit
+        Coefficients, their independent-bin covariance, and the
+        reconstruction on the band.
+
+    Raises
+    ------
+    ValueError
+        If ``order`` is not ``-1``, ``gxx`` or ``nu`` does not have one
+        entry per plan frequency, a scored ``gxx`` is not positive and
+        finite, ``nu`` is not the Hann overlap degrees of freedom of the
+        plan rows, or the scaled basis Gram matrix has a condition number
+        above ``SCALED_CONDITION_LIMIT``.
+    """
+    _require_order(order)
+    plan_f = np.asarray(plan["f"], dtype=np.float64)
+    measured = np.asarray(gxx, dtype=np.float64).reshape(-1)
+    measured_nu = np.asarray(nu, dtype=np.float64).reshape(-1)
+    if measured.shape != plan_f.shape or measured_nu.shape != plan_f.shape:
+        raise ValueError(
+            f"gxx and nu must have {plan_f.size} entries, one per plan frequency."
+        )
+    freqs, lengths, windows, plan_nu, samples = _band_rows(plan, f_min, f_max)
+    keep = np.flatnonzero((plan_f >= f_min) & (plan_f <= f_max))
+    target = np.ascontiguousarray(measured[keep])
+    row_nu = np.ascontiguousarray(measured_nu[keep])
+    if not np.all(np.isfinite(target)) or np.any(target <= 0.0):
+        raise ValueError("the measured gxx must be positive and finite on the band.")
+    if not np.allclose(row_nu, plan_nu, rtol=1e-9, atol=0.0):
+        raise ValueError(
+            "nu does not match the Hann overlap degrees of freedom of the plan "
+            "rows. gxx must be measured with a Hann window on this plan."
+        )
+    matrix = _blur(freqs, lengths, windows, float(fs), _basis_callables())
+    weights = row_nu / (2.0 * np.square(target))
+    coefficients, covariance, condition, rank = _solve(matrix, target, weights)
+    reconstructed = basis_samples(freqs) @ coefficients
+    return MeasuredFit(
+        coefficients=np.ascontiguousarray(coefficients, dtype=np.float64),
+        covariance=np.ascontiguousarray(covariance, dtype=np.float64),
+        condition=condition,
+        rank=rank,
+        segment_samples=samples,
+        n_bins=int(freqs.size),
+        minimum=float(np.min(reconstructed)),
+        f=freqs,
+        g_hat=np.ascontiguousarray(reconstructed, dtype=np.float64),
+        gxx=target,
+        nu=row_nu,
     )
 
 
