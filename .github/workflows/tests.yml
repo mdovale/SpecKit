@@ -11,7 +11,9 @@ concurrency:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    # The release locks compare raw float bytes. Ubuntu's libm moves the
+    # last bits, so the public run is macOS, where those locks were written.
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
