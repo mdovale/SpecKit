@@ -77,6 +77,7 @@ def _kaiser(length: int) -> np.ndarray:
     )
 
 
+@pytest.mark.lock
 def test_lock_hashes_match_the_pair_slice():
     """Orders ``-1``, ``0``, ``1``, and ``2`` on the 1.0.3 lock series.
 

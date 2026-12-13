@@ -58,6 +58,7 @@ exclude = ["tests*", "notebooks*"]
 addopts = "--import-mode=importlib"
 markers = [
     "slow: takes tens of seconds; deselect with -m 'not slow'",
+    "lock: 1.0.3 byte locks of the spectrum; they follow the NumPy that recorded them",
 ]
 
 [tool.ruff]

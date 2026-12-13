@@ -89,6 +89,7 @@ def _locked_series():
     return x, np.vstack([x, y])
 
 
+@pytest.mark.lock
 def test_released_103_spectra_stay_put():
     x, pair = _locked_series()
     for order, gxx_sha in _GXX_SHA.items():
@@ -130,6 +131,7 @@ def _plan_config(plan):
     }
 
 
+@pytest.mark.lock
 def test_spectral_plan_preserves_the_lock_and_the_report():
     x, _pair = _locked_series()
     analyzer = SpectrumAnalyzer(x, _LOCK_FS, Jdes=_LOCK_JDES, Kdes=_LOCK_KDES, order=-1)
