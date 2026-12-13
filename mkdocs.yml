@@ -34,7 +34,6 @@ nav:
       - MCP server: reference/mcp.md
 exclude_docs: |
   handoffs/**
-  paper/**
 validation:
   links:
     not_found: warn

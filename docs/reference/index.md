@@ -73,7 +73,6 @@ one-sided density. The other notes own the pieces of that path.
 
 - `README.md` is the user overview. Where it disagrees with these notes, the
   code and tests win.
-- `docs/paper/` is the manuscript narrative.
 - `docs/handoffs/` records open discrepancies. Each note links the handoffs
   that touch its formula.
 - `notebooks/0.0_quickstart.ipynb` walks through `compute_spectrum`.
