@@ -1,9 +1,15 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/mdovale/spectools/main/docs/images/logo.png" alt="Speckit Logo" width="200"/>
+  <img src="docs/images/logo.png" alt="SpecKit" width="200"/>
 </p>
 
 <h1 align="center">SpecKit</h1>
 <p align="center">A Python toolkit for dynamic-resolution spectral analysis</p>
+<p align="center">
+  <a href="https://pypi.org/project/speckit/"><img src="https://img.shields.io/pypi/v/speckit" alt="PyPI"></a>
+  <a href="https://anaconda.org/conda-forge/speckit"><img src="https://img.shields.io/conda/vn/conda-forge/speckit" alt="conda-forge"></a>
+  <a href="https://github.com/mdovale/SpecKit/actions/workflows/tests.yml"><img src="https://github.com/mdovale/SpecKit/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
+  <a href="https://mdovale.github.io/SpecKit/"><img src="https://github.com/mdovale/SpecKit/actions/workflows/docs.yml/badge.svg" alt="docs"></a>
+</p>
 
 <!-- # SpecKit: Python library for dynamic-resolution spectral analysis -->
 [Miguel Dovale](https://orcid.org/0000-0002-6300-5226)  
@@ -53,11 +59,19 @@ Built on rigorous, textbook-backed theory, SpecKit also provides **comprehensive
 
 ## Installation
 
-Install SpecKit directly from PyPI:
+Install from PyPI:
 
 ```bash
 pip install speckit
 ```
+
+Or from conda-forge:
+
+```bash
+conda install -c conda-forge speckit
+```
+
+Documentation: <https://mdovale.github.io/SpecKit/>.
 
 For development:
 
@@ -100,7 +114,7 @@ ax.grid(True, which="both", linestyle="--", linewidth=0.5)
 plt.show()
 ```
 
-![Example spectrum](https://raw.githubusercontent.com/mdovale/spectools/main/docs/images/example.png)
+![Amplitude spectral density of white noise. Welch holds one resolution. SpecKit refines the low frequencies and averages the high frequencies. The band is the analytic ±3σ.](docs/images/example.png)
 
 ---
 

@@ -1,0 +1,43 @@
+site_name: SpecKit
+site_description: Dynamic-resolution spectral analysis for Python
+site_url: https://mdovale.github.io/SpecKit/
+repo_url: https://github.com/mdovale/SpecKit
+repo_name: mdovale/SpecKit
+docs_dir: docs
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.expand
+    - toc.follow
+    - content.code.copy
+markdown_extensions:
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.superfences
+nav:
+  - Home: index.md
+  - Reference:
+      - Overview: reference/index.md
+      - Spectral contract: reference/spectral-contract.md
+      - Spectrum estimation: reference/spectrum-estimation.md
+      - Frequency scheduling: reference/frequency-scheduling.md
+      - Bin statistics: reference/bin-statistics.md
+      - Windows: reference/windows.md
+      - Band RMS: reference/band-rms.md
+      - Noise generators: reference/noise-generators.md
+      - Optimal subtraction: reference/optimal-subtraction.md
+      - Time-series tools: reference/time-series-tools.md
+      - Plotting: reference/plotting.md
+      - Command line: reference/command-line.md
+      - MCP server: reference/mcp.md
+exclude_docs: |
+  handoffs/**
+  paper/**
+validation:
+  links:
+    not_found: warn
+    absolute_links: ignore
+    unrecognized_links: warn
+    anchors: warn
