@@ -165,6 +165,22 @@ a machine compiles the kernels. `--missing zero` replaces non-finite
 samples with 0, which is the 1.0.3 behavior. The default is to refuse
 them.
 
+### MCP server
+
+`speckit-mcp` is a local server for the same estimator. The process
+stays up, so the kernels stay compiled. Each tool returns a short
+summary. The spectrum stays in the `.npz` file.
+
+```text
+pip install 'speckit[mcp]'
+speckit-mcp
+```
+
+The tools are `plan_spectrum`, `compute_spectrum`, `probe_bin`, and
+`read_spectrum`. Densities are one-sided. `Gxy` is `X * conj(Y)`.
+The `mcp` package needs Python 3.10 or newer. The tool arguments and
+the archive are in `docs/reference/mcp.md`.
+
 ---
 
 ## API Overview

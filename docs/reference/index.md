@@ -38,9 +38,11 @@ the reductions of that same one-sided mean (`spectral_matrix`,
 `residual_spectrum`, `whitening_matrix`, `shrunk_matrix`,
 `partial_coherence`). That import loads
 Matplotlib and applies `default_rc`. It does not import pandas, `control`,
-`py7zr`, SymPy, or `tqdm`. Numba is pinned to the workqueue layer, and BLAS
-threads are set to 1, in `speckit/__init__.py`. Required dependencies are
-NumPy, SciPy, Matplotlib, and Numba.
+`py7zr`, SymPy, `tqdm`, or `mcp`. Numba is pinned to the workqueue layer,
+and BLAS threads are set to 1, in `speckit/__init__.py`. Required dependencies are
+NumPy, SciPy, Matplotlib, and Numba. `import speckit` does not load
+`speckit.mcp_api` or `speckit.mcp_server`. The server is the `mcp` extra,
+and that package requires Python 3.10 or newer.
 
 `lpsd` calls `compute_spectrum`. The name does not select `lpsd_plan`.
 
@@ -65,6 +67,7 @@ one-sided density. The other notes own the pieces of that path.
 | Time-series helpers | [time-series-tools.md](time-series-tools.md) | `speckit/dsp.py`, `speckit/lagrange.py` |
 | Figures | [plotting.md](plotting.md) | `speckit/plotting.py` |
 | Command line | [command-line.md](command-line.md) | `speckit/cli.py`, `speckit/cli_view.py` |
+| MCP server | [mcp.md](mcp.md) | `speckit/mcp_api.py`, `speckit/mcp_server.py` |
 
 ## Related docs
 

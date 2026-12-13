@@ -34,6 +34,8 @@ dependencies = [
 [project.optional-dependencies]
 io = ["pandas", "py7zr"]
 dev = ["pytest", "build", "twine", "ruff", "tqdm", "pandas", "py7zr"]
+# mcp 2.3.0 requires Python >= 3.10. The summary module stays on the 3.9 base.
+mcp = ["mcp>=2.3.0,<3"]
 
 [project.urls]
 Homepage = "https://github.com/mdovale/SpecKit"
@@ -42,6 +44,7 @@ Issues = "https://github.com/mdovale/SpecKit/issues"
 
 [project.scripts]
 speckit = "speckit.cli:main"
+speckit-mcp = "speckit.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

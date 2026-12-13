@@ -4,6 +4,16 @@ Notable changes to SpecKit. Versions follow semantic versioning. A change to
 the numbers a seeded generator or estimator returns is a behavioral change
 and gets at least a minor version bump.
 
+## Unreleased
+
+### Added
+
+- `speckit-mcp` serves `plan_spectrum`, `compute_spectrum`, `probe_bin`,
+  and `read_spectrum` over stdio. Install it with `pip install 'speckit[mcp]'`
+  on Python 3.10 or newer. Each tool returns a short summary of the
+  one-sided spectrum. The samples and the spectrum stay in files, and the
+  archive matches `speckit spectrum`. `Gxy` is `X * conj(Y)`.
+
 ## 1.1.0 — 2026-12-12
 
 ### Changed (behavioral)
