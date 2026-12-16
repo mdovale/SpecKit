@@ -693,8 +693,9 @@ class SpectrumAnalyzer:
 
         Notes
         -----
-        - Cross-spectrum sign convention matches SciPy: Pxy = X * conj(Y)
-        (i.e., Im{Pxy} = i_x*r_y - r_x*i_y).
+        - ``Pxy = X * conj(Y)``
+          (``Im{Pxy} = i_x*r_y - r_x*i_y``). This product is the
+          conjugate of SciPy's product ``conj(X) * Y``.
         """
         import numpy as _np
         import time as _time
@@ -980,8 +981,9 @@ class SpectrumAnalyzer:
 
         Notes
         -----
-        - Cross-spectrum sign convention matches SciPy: Pxy = X * conj(Y)
-        (Im{Pxy} = i_x * r_y - r_x * i_y).
+        - ``Pxy = X * conj(Y)``
+          (``Im{Pxy} = i_x * r_y - r_x * i_y``). This product is the
+          conjugate of SciPy's product ``conj(X) * Y``.
         - With Numba on and the Kaiser window, one call to
           ``speckit.core._plan_kaiser_stats`` computes every bin. It returns
           the same ``MXX``, ``MYY``, ``X * conj(Y)``, ``M2``, ``S1``, and ``S2``
@@ -1175,8 +1177,8 @@ class SpectrumResult:
 
     Notes
     -----
-    - Cross-spectrum sign convention matches SciPy:
-      Pxy = X * conj(Y)
+    - ``Pxy = X * conj(Y)``. This product is the conjugate of
+      SciPy's product ``conj(X) * Y``.
     - This class exposes segment-level sufficient statistics:
       `XX_mean`, `YY_mean`, and `XY_M2`.
       From `XY_M2` it also derives empirical (non-parametric) uncertainties:

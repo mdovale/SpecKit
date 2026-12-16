@@ -38,7 +38,7 @@
 
 Design notes:
 
-- SciPy-compatible CSD convention: Pxy = X * conj(Y).
+- Pxy = X * conj(Y), the conjugate of SciPy's product conj(X) * Y.
   Re{Pxy} = r1*r2 + i1*i2, and Im{Pxy} = i1*r2 - r1*i2.
 - Hot JIT kernels avoid per-segment temporaries by streaming windowing and
   detrending inside the Goertzel recurrence. Pure-NumPy fallbacks are provided.
@@ -414,7 +414,7 @@ def _apply_poly_detrend_inplace_nb_rowdot(
     return acc
 
 
-# JIT kernels (streaming window/detrend; SciPy CSD sign) -----------------------
+# JIT kernels (streaming window/detrend; X * conj(Y), conjugate of SciPy's product)
 
 
 @_njit(parallel=True, fastmath=True, cache=True)
