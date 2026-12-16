@@ -323,16 +323,26 @@ def vectorized_ltf_plan(**args: Any) -> Dict[str, Any]:
     The first pass builds a logarithmic grid of ``10 * Jdes`` frequencies
     from ``fmin = bmin * fs / N`` to ``fs / 2``. At each node the LTF
     length rule runs. Where the bin is below ``bmin``, the planner
-    increases the candidate length before rounding. Each node stores
-    ``r = fs / L``.
+    increases the candidate length before rounding. It clips the rounded
+    length ``L`` to ``[Lmin, N]`` before computing the segment count ``K``.
+    Both use ``numpy.round`` (ties to even). If ``K = 1``, the planner
+    sets ``L = N``. Each node stores ``r = fs / L``.
 
     The second pass starts at ``fmin``. It keeps each frequency ``f[j]``.
-    ``L[j]`` comes from the first grid node at or above ``f[j]``. The
-    planner then advances with ``f[j + 1] = f[j] + fs / L[j]``.
+    ``L[j]`` and ``K[j]`` come from the first grid node at or above
+    ``f[j]``. The planner then advances with
+    ``f[j + 1] = f[j] + fs / L[j]``. For ``K > 1`` the hop
+    ``(N - L) / (K - 1)`` is formed first and the starts are
+    ``numpy.round(k * hop)``. For ``K = 1`` the start is 0.
 
-    Grid lookup and rounding can leave ``b = f * L / fs`` below ``bmin``.
-    They can also produce segment lengths and start indices different
-    from those of ``ltf_plan``.
+    In contrast, ``ltf_plan`` evaluates the length rule at ``f[j]`` itself.
+    It accumulates the hop with a minimum of one sample and rounds lengths,
+    counts, and accumulated starts half up.
+
+    Grid lookup and rounding can leave ``b = f * L / fs`` below
+    ``bmin``. They can also produce segment lengths and start indices
+    different from those of ``ltf_plan``. For measured differences, see
+    ``docs/reference/frequency-scheduling.md``.
 
     Parameters
     ----------
