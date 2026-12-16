@@ -85,34 +85,63 @@ pip install -e '.[dev]'
 
 ## Quickstart
 
-The main user-facing function is `speckit.compute_spectrum`.  
-Here’s a simple example of computing the Amplitude Spectral Density (ASD) of a noisy signal and comparing it to SciPy’s Welch method:
+`speckit.compute_spectrum(x, fs, win="hann", olap=0.5, order=0)` estimates
+a one-sided spectrum in one call. Use `SpectrumAnalyzer` directly to
+inspect the plan behind that estimate. This example prints the plan
+digest and the row nearest 10 mHz.
 
 ```python
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
 from scipy.signal import welch
-from speckit import compute_spectrum
 
-N = int(1e6)  # samples
-fs = 2.0      # Hz
-x = np.random.randn(N)
+from speckit import SpectrumAnalyzer
+from speckit.noise import white_noise
 
-# Welch (fixed resolution)
-f_welch, psd_welch = welch(x, fs, window="hann", nperseg=N // 8)
+fs = 2.0
+n = 10**6
+x = white_noise(f_sample=fs, psd=1.0 / fs, seed=0).get_series(n)
 
-# SpecKit (dynamic resolution)
-result = compute_spectrum(x, fs=fs, Jdes=1000, Kdes=100, win="Kaiser", psll=200)
+analyzer = SpectrumAnalyzer(x, fs=fs, win="hann", olap=0.5, order=0)
+plan = analyzer.spectral_plan()
+row = np.argmin(np.abs(plan.f - 0.01))
+print(plan.digest())
+print(f"{plan.f[row]:.6g} Hz, {plan.L[row]} samples, {plan.K[row]} segments")
+result = analyzer.compute()
 
+# Welch uses one fixed length, with the same symmetric Hann and mean removal.
+nperseg = n // 8
+f_welch, psd_welch = welch(
+    x, fs, window=np.hanning(nperseg), noverlap=nperseg // 2,
+    detrend="constant", scaling="density", return_onesided=True,
+)
+
+interior = (f_welch > 0) & (f_welch < fs / 2)
 fig, ax = plt.subplots(figsize=(8, 5), dpi=150)
-ax.loglog(f_welch, np.sqrt(psd_welch), label="Welch", color="tomato", alpha=0.7)
-result.plot(which="asd", errors=True, sigma=3, ax=ax, label="SpecKit", color="royalblue")
+ax.loglog(
+    f_welch[interior], np.sqrt(psd_welch[interior]),
+    label="Welch", color="tomato", alpha=0.7,
+)
+result.plot(
+    which="asd", errors=True, sigma=3, ax=ax, label="SpecKit", color="royalblue"
+)
 ax.set_xlabel("Frequency (Hz)")
 ax.set_ylabel(r"ASD (units / $\sqrt{\rm Hz}$)")
 ax.legend()
 ax.grid(True, which="both", linestyle="--", linewidth=0.5)
 plt.show()
 ```
+
+`white_noise` takes a two-sided `psd`. Away from the endpoints, the
+nominal one-sided level is `2 * psd`. In this example `fs = 2` and
+`psd = 1/fs`, so `2 * psd = 2/fs = 1`. The curve is the amplitude
+spectral density, `sqrt(Gxx)`, the square root of that level, which is
+also 1. The estimates vary about that value, and mean removal can
+suppress the lowest bins. The log plot keeps `0 < f < fs/2`.
+
+`plan.digest()` identifies the [plan](docs/reference/spectral-contract.md#plan-hash-and-one-bins-response),
+not the samples, custom-window code, or the floating-point environment.
+Keep the input, software versions, and any custom functions with the plan.
 
 ![Amplitude spectral density of white noise. Welch holds one resolution. SpecKit refines the low frequencies and averages the high frequencies. The band is the analytic ±3σ.](docs/images/example.png)
 
