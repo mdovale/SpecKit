@@ -154,9 +154,11 @@ follows the same Numba or NumPy choice as `compute()`.
 `tests/integration/test_accuracy.py` requires, above 1 Hz, a median relative
 PSD error below 0.1, a median absolute coherence error below 0.05, and a
 median magnitude of the complex transfer-function error, divided by `|H|`,
-below 0.2. `tests/integration/test_analysis_api.py` locks SciPy CSD phase
-within a median of 5 degrees where `coh > 0.2`, single-bin agreement with the
-full run, band masking, and finite empirical statistics.
+below 0.2. `tests/integration/test_analysis_api.py` locks `Hxy` phase to
+`scipy.signal.csd(x, y) / csd(x, x)` and `Gxy` phase to the conjugate of
+`csd(x, y)`, each within a median of 5 degrees where `coh > 0.2`. The same
+file checks single-bin agreement with the full run, band masking, and finite
+empirical statistics.
 `test_gyysx_is_coherent_residual` requires `GyySx == GyyRx` and
 `|GyySx - (Gyy - |Gxy|²/Gxx)| <= 1e-12 * Gyy`. It runs a 7-sample delay,
 including bins with `|phase(Gxy)| > 60°`, and a zero-delay control.

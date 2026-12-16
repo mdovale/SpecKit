@@ -245,29 +245,33 @@ def test_numpy_csd_kernel_sign_on_delay(order):
     assert abs(np.angle(Znb)) > np.deg2rad(10.0)  # the check is phase-sensitive
 
 
-# --------- 2) CSD sign/phase matches SciPy ----------------------------------
+# --------- 2) Gxy conjugate of SciPy; Hxy matches Pxy / Pxx ---------------
 
 
-def test_csd_phase_matches_scipy(rand_seed):
+def test_gxy_is_conjugate_of_scipy_csd(rand_seed):
+    """``Gxy`` is the conjugate of SciPy's CSD, and ``Hxy`` matches the ratio.
+
+    SciPy forms ``conj(X) * Y``. ``Hxy = conj(Gxy) / Gxx`` equals
+    ``Pxy / Pxx``. Where ``coh > 0.2``, the median absolute phase
+    difference is below 5 degrees for both comparisons.
+    """
     fs, x, y = _two_channel_linear_system(N=200000, fs=200.0, tau=0.7, seed=42)
-    # SciPy reference (Welch/CSD style)
     f_ref, Pxy = signal.csd(x, y, fs=fs, nperseg=4096, noverlap=2048, window="hann")
     f_ref, Pxx = signal.csd(x, x, fs=fs, nperseg=4096, noverlap=2048, window="hann")
-    H_ref = Pxy / Pxx  # should follow X * conj(Y) convention
+    H_ref = Pxy / Pxx
 
-    # Our estimator
     res = compute_spectrum(
         np.vstack([x, y]), fs=fs, win="hann", Jdes=250, Kdes=50, order=0
     )
 
-    # Compare phase where coherence is decent (to avoid noise-dominated bins)
     mask = res.coh > 0.2
-    # Interpolate SciPy onto our grid for fair comparison
-    H_ref_phase = np.interp(res.f, f_ref, np.angle(H_ref, deg=True))
-    dphi = np.angle(res.Hxy, deg=True) - H_ref_phase
-    # Allow small bias; unwrap reduces ±360 issues
-    dphi = np.unwrap(np.deg2rad(dphi))
-    assert np.median(np.abs(dphi[mask])) < np.deg2rad(5.0)  # < 5 degrees median error
+    h_ref_phase = np.interp(res.f, f_ref, np.angle(H_ref, deg=True))
+    dphi_h = np.unwrap(np.deg2rad(np.angle(res.Hxy, deg=True) - h_ref_phase))
+    assert np.median(np.abs(dphi_h[mask])) < np.deg2rad(5.0)
+
+    pxy_phase = np.interp(res.f, f_ref, np.angle(Pxy, deg=True))
+    dphi_g = np.unwrap(np.deg2rad(np.angle(res.Gxy, deg=True) + pxy_phase))
+    assert np.median(np.abs(dphi_g[mask])) < np.deg2rad(5.0)
 
 
 # --------- 2b) Conditioned spectra ------------------------------------------

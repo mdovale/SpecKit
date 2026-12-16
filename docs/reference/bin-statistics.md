@@ -175,8 +175,9 @@ counter, so each test fails if the fallback did not run.
   tolerances. The Hann tests run the per-bin loop on both sides. These
   compare the plan-wide kernel with the NumPy per-bin loop.
 
-`test_csd_phase_matches_scipy` runs the default path and compares
-transfer-function phase with `scipy.signal.csd`.
+`test_gxy_is_conjugate_of_scipy_csd` compares `Gxy` with the conjugate of
+`scipy.signal.csd(x, y)` and `Hxy` with `csd(x, y) / csd(x, x)`. Where
+`coh > 0.2`, the median absolute phase difference is below 5 degrees.
 
 `tests/integration/test_plan_kernel.py` compares the plan-wide kernel with
 the per-bin loop it replaces. On the 1.0.3 lock series, for every order and
