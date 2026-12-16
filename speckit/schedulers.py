@@ -109,8 +109,12 @@ def ltf_plan(**args: Any) -> Dict[str, Any]:
         N (int): Total length of the input data.
         fs (float): Sampling frequency of the input data.
         olap (float): Desired fractional overlap between segments of the input data.
-        bmin (float): Minimum bin number to be used (used to discard the lower bins with biased estimates due to power aliasing from negative bins).
-        Lmin (int): Smallest allowable segment length to be processed (used to tackle time delay bias error in cross spectra estimation).
+        bmin (float): Target minimum number of cycles per segment.
+            The first frequency is ``f[0] = bmin * fs / N``. Leakage
+            from the negative-frequency image can bias a low bin.
+        Lmin (int): Smallest segment length in samples. It limits
+            time-delay bias in a cross-spectrum estimate by raising the
+            rounded length.
         Jdes (int): Desired number of frequencies to produce. This value is almost never met exactly.
         Kdes (int): Desired number of segments to be averaged. This value is almost nowhere met exactly, and is actually only used as control parameter in the algorithm to ﬁnd a compromise between conflicting goals.
 
@@ -130,12 +134,15 @@ def ltf_plan(**args: Any) -> Dict[str, Any]:
         nf (int): Total number of frequencies produced.
 
     Constraints:
-        f[j] = r[j] * m[j]: Definition of the non-integer bin number
+        f[j] = r[j] * b[j]: Fractional bin number. ``m`` holds the same
+            values. The retained bin is ``b[j] = f[j] * L[j] / fs``.
         r[j] * L[j] = fs: DFT constraint
         f[j+1] = f[j] + r[j]: Local spacing between frequency bins equivalent to original WOSA method.
         L[j] <= nx: Time series segment length cannot be larger than total length of the time series
         L[j] >= Lmin: Time series segment length must be greater or equal to Lmin
-        b[j] >= bmin: Discard frequency bin numbers lower or equal to bmin
+        The planner increases the candidate length before rounding when
+            the provisional bin is below ``bmin``. The retained ``b[j]``
+            can be slightly smaller than ``bmin``.
         f[0] = fmin: Lowest possible frequency must be met.
         f[-1] <= fmax: Maximum possible frequency must be met.
 
@@ -313,26 +320,19 @@ def vectorized_ltf_plan(**args: Any) -> Dict[str, Any]:
     """
     Vectorized variant of the LTF scheduler.
 
-    This function implements the LTF scheduler using a two-pass, vectorized 
-    approach for significant performance gains over the traditional iterative loop. 
+    The first pass builds a logarithmic grid of ``10 * Jdes`` frequencies
+    from ``fmin = bmin * fs / N`` to ``fs / 2``. At each node the LTF
+    length rule runs. Where the bin is below ``bmin``, the planner
+    increases the candidate length before rounding. Each node stores
+    ``r = fs / L``.
 
-    Phase 1. Pre-computation Pass: A dense, linear "candidate" frequency grid is
-        created. The complex conditional logic of the LTF scheduler is applied
-        to this entire grid at once using efficient NumPy operations. This
-        generates final "parameter maps" (`r_map`, `L_map`, `K_map`) that store
-        the correct parameters for any frequency in the dense grid.
+    The second pass starts at ``fmin``. It keeps each frequency ``f[j]``.
+    ``L[j]`` comes from the first grid node at or above ``f[j]``. The
+    planner then advances with ``f[j + 1] = f[j] + fs / L[j]``.
 
-    2.  Selection Pass: A fast "walker" loop iterates through the pre-computed
-        maps. It starts at `f_min`, looks up the corresponding definitive
-        resolution `r[j]` from `r_map`, stores it, and takes a step of that
-        exact size to find `f[j+1]`. This process repeats, ensuring the critical
-        `r[j] = f[j+1] - f[j]` constraint is perfectly met.
-
-    This approach trades increased memory usage (for the dense maps) for a
-    significant reduction in computation time, especially for plans with a
-    large number of desired frequencies (`Jdes`). The results are nearly
-    identical to an iterative implementation, with minor differences arising
-    from the discrete nature of the pre-computed grid.
+    Grid lookup and rounding can leave ``b = f * L / fs`` below ``bmin``.
+    They can also produce segment lengths and start indices different
+    from those of ``ltf_plan``.
 
     Parameters
     ----------
