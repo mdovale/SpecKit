@@ -46,7 +46,9 @@ This implementation is highly optimized for performance and stability:
     is Just-In-Time (JIT) compiled by Numba, providing C-like execution speed.
 2.  **Buffered Sampling**: A `get_sample()` method with an internal buffer
     amortizes the cost of generation, allowing for efficient single-sample
-    retrieval in state-space models like Kalman filters.
+    retrieval in state-space models like Kalman filters. `get_series`
+    reads that same buffer, so a block read continues where `get_sample`
+    left off.
 3.  **Vectorized Initialization**: NumPy vectorization is used to rapidly
     calculate filter coefficients during class initialization.
 4.  **Modular Class Structure**: A base class shares common logic, improving
@@ -82,7 +84,7 @@ https://doi.org/10.1142/S0219477507003635
 """
 
 from __future__ import annotations
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -93,6 +95,105 @@ from scipy import signal
 
 _INDEX_LIMIT = np.iinfo(np.intp).max
 _DEFAULT_BUFFER_SIZE = 4096
+
+
+def _require_npts(npts: int) -> int:
+    """Accept a sample count before the stream is touched.
+
+    Parameters
+    ----------
+    npts : int
+        Requested length.
+
+    Returns
+    -------
+    int
+        ``npts`` as a Python int.
+
+    Raises
+    ------
+    TypeError
+        If ``npts`` is not an integer.
+    ValueError
+        If ``npts`` is negative or above the index limit.
+    """
+    if isinstance(npts, bool) or not isinstance(npts, (int, np.integer)):
+        raise TypeError(
+            f"Argument 'npts' must be an integer; got {type(npts).__name__}."
+        )
+    count = int(npts)
+    if count > _INDEX_LIMIT:
+        raise ValueError(f"Argument 'npts' must be <= {_INDEX_LIMIT}.")
+    if count < 0:
+        raise ValueError(f"Argument 'npts' must be >= 0; got {count}.")
+    return count
+
+
+def _take_pending(buffer: np.ndarray, npts: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Split ``buffer`` into a prefix of at most ``npts`` and the unread tail.
+
+    ``npts`` is a non-negative count already accepted by ``_require_npts``.
+    A zero count leaves ``buffer`` in place.
+
+    Parameters
+    ----------
+    buffer : np.ndarray
+        Unread samples already drawn and, for colored noise, filtered.
+    npts : int
+        How many samples the caller still needs from the stream.
+
+    Returns
+    -------
+    head : np.ndarray
+        Copy of the pending prefix. Empty when ``npts`` is 0 or the buffer is.
+    tail : np.ndarray
+        Samples that stay buffered.
+    """
+    if npts == 0 or buffer.size == 0:
+        return np.empty(0, dtype=np.float64), buffer
+    take = min(int(buffer.size), npts)
+    return buffer[:take].copy(), buffer[take:]
+
+
+def _read_from_buffer(
+    buffer: np.ndarray,
+    npts: int,
+    generate: Callable[[int], np.ndarray],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Return ``npts`` stream samples and the buffer that remains.
+
+    Pending samples come first. ``generate(k)`` draws only the suffix that
+    is not already buffered. It is not called when ``npts`` is 0 or the
+    buffer covers the request, nor when ``npts`` is rejected.
+
+    Parameters
+    ----------
+    buffer : np.ndarray
+        Unread samples.
+    npts : int
+        Requested length.
+    generate : callable
+        Draws ``k`` new samples. Colored generators filter and scale here,
+        so buffered samples must not be passed in.
+
+    Returns
+    -------
+    samples : np.ndarray
+        The next ``npts`` samples, or an empty array when ``npts`` is 0.
+    tail : np.ndarray
+        Unread samples left in the buffer.
+    """
+    count = _require_npts(npts)
+    if count == 0:
+        return np.empty(0, dtype=np.float64), buffer
+    head, tail = _take_pending(buffer, count)
+    need = count - int(head.size)
+    if need == 0:
+        return head, tail
+    fresh = generate(need)
+    if head.size == 0:
+        return fresh, tail
+    return np.concatenate((head, fresh)), tail
 
 
 @numba.jit(nopython=True, cache=True)
@@ -193,13 +294,17 @@ class white_noise:
         """The Root Mean Square (RMS) value of the noise signal."""
         return self._rms
 
-    def get_sample(self) -> float:
-        """Retrieves a single sample from the noise stream.
+    def _draw(self, npts: int) -> np.ndarray:
+        """Draw ``npts`` new white samples. Does not read the buffer."""
+        return self._rng.normal(loc=0.0, scale=self.rms, size=npts)
 
-        Note
-        ----
-        This method is highly optimized through an internal buffer, making
-        sequential calls much faster than repeated calls to `get_series(1)`.
+    def get_sample(self) -> float:
+        """Retrieves the next sample from the noise stream.
+
+        Repeated calls reuse an internal buffer of 4096 samples, so a run
+        of ``get_sample`` is faster than the same number of
+        ``get_series(1)`` calls. ``get_series`` reads that buffer first
+        and continues at the next sample.
 
         Returns
         -------
@@ -207,14 +312,18 @@ class white_noise:
             A single noise sample.
         """
         if self._buffer.size == 0:
-            self._buffer = self.get_series(_DEFAULT_BUFFER_SIZE)
+            self._buffer = self._draw(_DEFAULT_BUFFER_SIZE)
 
         sample = self._buffer[0]
         self._buffer = self._buffer[1:]
         return sample
 
     def get_series(self, npts: int) -> np.ndarray:
-        """Generates an array of `npts` noise samples.
+        """Generates the next ``npts`` samples of the noise stream.
+
+        Samples already buffered by ``get_sample`` are returned first.
+        Only the missing suffix is drawn. A length of 0, or a request
+        that raises, leaves the stream in place.
 
         Parameters
         ----------
@@ -224,11 +333,17 @@ class white_noise:
         Returns
         -------
         np.ndarray
-            An array of `npts` noise samples.
+            An array of ``npts`` noise samples.
+
+        Raises
+        ------
+        TypeError
+            If ``npts`` is not an integer.
+        ValueError
+            If ``npts`` is negative or greater than the index limit.
         """
-        if npts > _INDEX_LIMIT:
-            raise ValueError(f"Argument 'npts' must be <= {_INDEX_LIMIT}.")
-        return self._rng.normal(loc=0.0, scale=self.rms, size=npts)
+        samples, self._buffer = _read_from_buffer(self._buffer, npts, self._draw)
+        return samples
 
 
 class _base_colored_noise:
@@ -253,10 +368,31 @@ class _base_colored_noise:
             for _ in range(num_runs):
                 _ = self.get_series(MAX_CHUNK_SIZE)
 
+    def _generate_block(self, npts: int) -> np.ndarray:
+        """Draw and filter ``npts`` new samples, past the output buffer."""
+        raise NotImplementedError
+
+    def _read_series(self, npts: int) -> np.ndarray:
+        """Return the next ``npts`` samples, consuming the buffer first."""
+        samples, self._buffer = _read_from_buffer(
+            self._buffer, npts, self._generate_block
+        )
+        return samples
+
     def get_sample(self) -> float:
-        """Retrieves a single sample from the noise stream."""
+        """Retrieves the next sample from the noise stream.
+
+        The unread tail sits in an internal buffer of 4096 samples.
+        Those samples are already filtered and scaled. ``get_series``
+        continues at the next sample and does not filter them again.
+
+        Returns
+        -------
+        float
+            A single noise sample.
+        """
         if self._buffer.size == 0:
-            self._buffer = self.get_series(_DEFAULT_BUFFER_SIZE)
+            self._buffer = self._generate_block(_DEFAULT_BUFFER_SIZE)
 
         sample = self._buffer[0]
         self._buffer = self._buffer[1:]
@@ -325,14 +461,38 @@ class red_noise(_base_colored_noise):
         """The lower cutoff frequency in Hz."""
         return self._fmin
 
-    def get_series(self, npts: int) -> np.ndarray:
-        """Generates an array of `npts` red noise samples."""
-        if npts > _INDEX_LIMIT:
-            raise ValueError(f"Argument 'npts' must be <= {_INDEX_LIMIT}.")
-
+    def _generate_block(self, npts: int) -> np.ndarray:
+        """Filter ``npts`` new white samples and scale them."""
         w_noise = self._whitenoise.get_series(npts)
         samples, self._zi = signal.lfilter(self._a, self._b, w_noise, zi=self._zi)
         return samples * self._scaling
+
+    def get_series(self, npts: int) -> np.ndarray:
+        """Generates the next ``npts`` red-noise samples.
+
+        Samples already buffered by ``get_sample`` are returned first.
+        They have already been filtered and scaled. Only the missing
+        suffix is drawn and filtered. A length of 0, or a request that
+        raises, leaves the stream and the filter state in place.
+
+        Parameters
+        ----------
+        npts : int
+            The number of samples to generate.
+
+        Returns
+        -------
+        np.ndarray
+            An array of ``npts`` red-noise samples.
+
+        Raises
+        ------
+        TypeError
+            If ``npts`` is not an integer.
+        ValueError
+            If ``npts`` is negative or greater than the index limit.
+        """
+        return self._read_series(npts)
 
 
 class alpha_noise(_base_colored_noise):
@@ -441,16 +601,41 @@ class alpha_noise(_base_colored_noise):
         """The exponent of the 1/f^alpha power spectrum."""
         return self._alpha
 
-    def get_series(self, npts: int) -> np.ndarray:
-        """Generates an array of `npts` colored noise samples."""
-        if npts > _INDEX_LIMIT:
-            raise ValueError(f"Argument 'npts' must be <= {_INDEX_LIMIT}.")
-
+    def _generate_block(self, npts: int) -> np.ndarray:
+        """Filter ``npts`` new white samples through the cascade and scale them."""
         w_noise = self._whitenoise.get_series(npts)
         samples, self._zi_states = _numba_lfilter_cascade(
             w_noise, self._a_coeffs, self._b_coeffs, self._zi_states
         )
         return samples * self._scaling
+
+    def get_series(self, npts: int) -> np.ndarray:
+        """Generates the next ``npts`` colored-noise samples.
+
+        Samples already buffered by ``get_sample`` are returned first.
+        They have already been filtered and scaled. Only the missing
+        suffix goes through the cascade. A length of 0, or a request
+        that raises, leaves the stream and the filter state in place.
+        ``pink_noise`` uses this method.
+
+        Parameters
+        ----------
+        npts : int
+            The number of samples to generate.
+
+        Returns
+        -------
+        np.ndarray
+            An array of ``npts`` colored-noise samples.
+
+        Raises
+        ------
+        TypeError
+            If ``npts`` is not an integer.
+        ValueError
+            If ``npts`` is negative or greater than the index limit.
+        """
+        return self._read_series(npts)
 
     def _power_law_level(self, log_w_center: float, dp: float) -> float:
         """Level ``C`` of the unscaled cascade, ``|H(f)|^2 ~= C * f**-alpha``.

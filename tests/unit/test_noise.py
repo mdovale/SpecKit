@@ -220,3 +220,81 @@ def test_red_noise_spectral_slope(n_samples_large):
     expected_slope = -2.0
     # The new implementation should be more accurate, so we can tighten the tolerance.
     assert result.slope == pytest.approx(expected_slope, abs=0.1)
+
+
+def _stream_factories():
+    """Fresh generators. Colored cases cover both filter-settling choices."""
+    factories = [("white", lambda: noise.white_noise(256.0, psd=0.25, seed=123))]
+    for init_filter, tag in ((True, "settled"), (False, "cold")):
+        factories.append(
+            (
+                f"red-{tag}",
+                lambda init_filter=init_filter: noise.red_noise(
+                    256.0, 1.0, init_filter=init_filter, seed=123
+                ),
+            )
+        )
+        factories.append(
+            (
+                f"pink-{tag}",
+                lambda init_filter=init_filter: noise.pink_noise(
+                    256.0, 1.0, 64.0, init_filter=init_filter, seed=123
+                ),
+            )
+        )
+        factories.append(
+            (
+                f"alpha-{tag}",
+                lambda init_filter=init_filter: noise.alpha_noise(
+                    256.0, 1.0, 64.0, 1.5, init_filter=init_filter, seed=123
+                ),
+            )
+        )
+    return factories
+
+
+@pytest.mark.parametrize(
+    ("name", "make"), _stream_factories(), ids=[name for name, _ in _stream_factories()]
+)
+def test_mixed_reads_match_one_block(name, make):
+    """Scalar and block reads on one generator stay in sample order.
+
+    The reference is one ``get_series`` on a fresh generator with the same
+    seed. Equality is sample for sample: both sides draw and filter the
+    same stream.
+    """
+    del name
+    length = 8203
+    ref = make().get_series(length)
+
+    gen = make()
+    parts = [
+        np.array([gen.get_sample()]),
+        gen.get_series(3),
+        np.array([gen.get_sample()]),
+        gen.get_series(4091),
+        gen.get_series(4096),
+    ]
+    with pytest.raises(ValueError):
+        gen.get_series(-1)
+    with pytest.raises(ValueError):
+        gen.get_series(int(np.iinfo(np.intp).max) + 1)
+    with pytest.raises(TypeError):
+        gen.get_series(1.5)
+    empty = gen.get_series(0)
+    assert empty.shape == (0,)
+    assert empty.dtype == np.float64
+    parts.append(np.array([gen.get_sample()]))
+    parts.append(gen.get_series(10))
+    got = np.concatenate(parts)
+    np.testing.assert_array_equal(got, ref)
+
+    block = make()
+    np.testing.assert_array_equal(
+        np.concatenate([block.get_series(3), block.get_series(length - 3)]), ref
+    )
+
+    scalar = make()
+    np.testing.assert_array_equal(
+        np.array([scalar.get_sample() for _ in range(4100)]), ref[:4100]
+    )

@@ -6,6 +6,15 @@ and gets at least a minor version bump.
 
 ## Unreleased
 
+### Fixed
+
+- `get_sample` and `get_series` on `white_noise`, `red_noise`, `pink_noise`,
+  and `alpha_noise` share one sample stream. A block read returns samples
+  already held in the 4096-sample buffer before drawing the rest. Colored
+  samples in that buffer stay as filtered. A scalar-only loop and a
+  block-only read return the same samples as before. A mixed read used to
+  skip to the next refill and then resume inside the buffer.
+
 ### Added
 
 - `speckit-mcp` serves `plan_spectrum`, `compute_spectrum`, `probe_bin`,

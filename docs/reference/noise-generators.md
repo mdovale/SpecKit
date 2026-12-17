@@ -29,8 +29,16 @@ rms = sqrt(psd * f_sample)
 For a constant two-sided density `S2`, the variance over `[-fs/2, fs/2]` is
 `S2 * fs`, so the constructor, the class docstring, and
 `tests/unit/test_noise.py::test_white_noise_statistics` agree on that
-integral. `get_series(n)` returns `n` samples. `get_sample` refills an
-internal buffer of 4096 samples.
+integral. `get_sample` and `get_series` read one stream. `get_sample`
+refills an internal buffer of 4096 samples. `get_series(n)` returns
+those pending samples first and draws only the samples still missing.
+Colored samples already in the buffer have been filtered and scaled, so
+a later block read does not filter them again. A request of length 0,
+or a request that raises, leaves the stream where it is. A loop of
+`get_sample` and one `get_series` of the same length return the same
+samples. A mixed read used to skip ahead by one buffer and then resume
+inside it; scalar-only and block-only sequences were already in order
+and are unchanged.
 
 `red_noise` is a `1/f²` spectrum, flat below `f_min`, scaled so the class
 docstring's two-sided PSD is 1 at 1 Hz. The driving white generator uses
