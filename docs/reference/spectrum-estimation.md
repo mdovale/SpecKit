@@ -44,8 +44,8 @@ Defaults on `SpectrumAnalyzer`: `olap="default"`, `bmin=1`, `Lmin=1`,
 that closed interval after the scheduler runs.
 
 Densities are one-sided, in signal²/Hz for `psd` / `Gxx` / `Gxy`, and in
-signal/√Hz for `asd`. On an auto result, `psd`, `asd`, `csd`, `coh`, and `tf`
-that belong only to a cross result are `None`, and the reverse.
+signal/√Hz for `asd`. On an auto result, `csd`, `coh` and `tf` are `None`.
+On a cross result, `psd`, `asd`, `asd_dev` and `asd_emp_dev` are `None`.
 
 `K` is the segment count stored with the start indices `D`. `plan()` requires
 `K[i]` to equal the length of `D[i]`. `navg` is that same count on the plans
@@ -63,8 +63,8 @@ and integrates the frequencies on the result
 That import is the `io` extra in `pyproject.toml` (`pandas`, `py7zr`).
 
 `plot` defaults to `asd` for an auto result and `bode` for a cross result.
-With `errors=True`, the ASD band uses `Gxx_dev / (2 * sqrt(Gxx))`, with `Gxx`
-floored at `1e-300` inside the square root.
+With `errors=True`, the ASD band is `asd ± sigma * asd_dev`. For an auto
+result, `to_dataframe()` includes both `asd_dev` and `asd_emp_dev`.
 
 ## Algorithm
 
@@ -144,12 +144,44 @@ Gxx_emp_dev = 2 / (fs * S2) * XY_emp_dev    # auto only
 Gxy_emp_dev = 2 / (fs * S2) * XY_emp_dev    # cross only
 ```
 
+For a single signal, both ASD widths use first-order propagation. The
+slope of `sqrt(Gxx)` is `1 / (2 * sqrt(Gxx))` at positive power. Multiply
+the corresponding PSD deviation by that slope to get a one-sigma width
+in signal/√Hz:
+
+```
+asd_dev     = Gxx_dev     / 2 / sqrt(max(Gxx, 1e-300))
+asd_emp_dev = Gxx_emp_dev / 2 / sqrt(max(Gxx, 1e-300))    # K >= 2
+```
+
+The floor protects only the denominator. It does not change `Gxx` or
+`asd`. At zero power, the analytic width is zero. With fewer than two
+segments, `asd_emp_dev` is `NaN`: one segment cannot measure scatter.
+Use the actual count `K` for this decision, even when overlap reduces
+`nu / 2` below two. `Gxx_emp_dev` retains its existing value. Neither
+width is a confidence interval or a direct standard deviation of
+per-segment amplitudes.
+
 `compute_single_bin(freq, fres=... or L=...)` skips the full plan. Segment
 length is the supplied `L`, or `round(fs / fres)`. Starts use the same overlap
 spacing as a single plan row, with `K = navg`. It calls `_bin_stats`, so it
 follows the same Numba or NumPy choice as `compute()`.
 
 ## Numerical checks
+
+`tests/integration/test_asd_parity.py` compares Numba with the NumPy
+fallback on `default_rng(0).standard_normal(8000)` at 20 Hz, with
+`Jdes=40`, `Kdes=10`, Kaiser `psll=200`, `order=0`, `olap=0.5` and
+`scheduler="vectorized_ltf"`. The plan digests and missing-value masks
+must match exactly. The ASD, both widths and their ±1 sigma edges use
+`rtol=1e-9` and `atol=1e-11` in ASD units for this record. On macOS arm64
+with NumPy 2.5.5 and Numba 0.68.1, the largest differences across these
+arrays were `1.63e-12` absolute and `9.25e-12` relative. Those bounds
+test numerical agreement, not statistical coverage.
+
+`tests/unit/test_asd_uncertainty.py` checks the analytic plot against the
+public array, the empirical mask with overlapping segments, zero and tiny
+power, single bins and cross-spectra.
 
 `tests/integration/test_accuracy.py` requires, above 1 Hz, a median relative
 PSD error below 0.1, a median absolute coherence error below 0.05, and a

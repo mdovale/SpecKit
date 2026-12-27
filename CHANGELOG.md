@@ -21,6 +21,11 @@ and gets at least a minor version bump.
 
 ### Added
 
+- `SpectrumResult.asd_dev` and `asd_emp_dev` give analytic and empirical
+  one-sigma widths in the same units as the one-sided ASD. Both are `None`
+  for cross-spectra. Empirical widths are `NaN` where fewer than two
+  segments contributed. `to_dataframe()` includes both auto-spectrum
+  columns. The ASD plot now reads `asd_dev` without changing the band.
 - `speckit-mcp` serves `plan_spectrum`, `compute_spectrum`, `probe_bin`,
   and `read_spectrum` over stdio. Install it with `pip install 'speckit[mcp]'`
   on Python 3.10 or newer. Each tool returns a short summary of the

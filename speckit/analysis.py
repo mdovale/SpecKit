@@ -1155,6 +1155,17 @@ class SpectrumResult:
         One-sided Power Spectral Density (auto-spectrum).
     asd : np.ndarray or None
         One-sided Amplitude Spectral Density (auto-spectrum).
+    asd_dev : np.ndarray or None
+        Analytic one-sigma ASD deviation on an auto-spectrum, in the
+        same units as ``asd``. First-order propagation of ``Gxx_dev``
+        through ``asd = sqrt(Gxx)``:
+        ``Gxx_dev / 2 / sqrt(max(Gxx, 1e-300))``. The floor applies
+        only inside that square root. None on a cross-spectrum.
+    asd_emp_dev : np.ndarray or None
+        Empirical one-sigma ASD deviation on an auto-spectrum, from the
+        same first-order map applied to ``Gxx_emp_dev``. Bins with fewer
+        than two segments are ``nan``. That test uses the segment count,
+        not ``nu``. None on a cross-spectrum.
     csd : np.ndarray or None
         One-sided Cross Spectral Density. ``Pxy = X * conj(Y)``.
     coh : np.ndarray or None
@@ -1183,7 +1194,8 @@ class SpectrumResult:
       `XX_mean`, `YY_mean`, and `XY_M2`.
       From `XY_M2` it also derives empirical (non-parametric) uncertainties:
       `XY_emp_var`, `XY_emp_dev`, and the scaled spectral deviations
-      `Gxx_emp_dev` (auto) / `Gxy_emp_dev` (cross).
+      `Gxx_emp_dev` (auto) / `Gxy_emp_dev` (cross). ``asd_dev`` and
+      ``asd_emp_dev`` are the matching auto-spectrum ASD deviations.
     - ``gxx_interval`` is a pointwise chi-square interval on the one-sided
       PSD. It assumes a locally white Gaussian process, ignores the detrend,
       and is not a simultaneous band. See the method docstring.
@@ -1402,7 +1414,7 @@ class SpectrumResult:
             )
 
         # --- Derived Auto-Spectral Quantities ---
-        elif name in ["psd", "G", "asd", "ps"]:
+        elif name in ["psd", "G", "asd", "asd_dev", "asd_emp_dev", "ps"]:
             if self.iscsd:
                 val = None
             else:
@@ -1410,6 +1422,15 @@ class SpectrumResult:
                     val = self.Gxx
                 elif name == "asd":
                     val = np.sqrt(self.psd)
+                elif name in ("asd_dev", "asd_emp_dev"):
+                    # Propagate the PSD deviation through sqrt(Gxx). The floor
+                    # protects only the denominator, not the measured power.
+                    empirical = name == "asd_emp_dev"
+                    dev = self.Gxx_emp_dev if empirical else self.Gxx_dev
+                    val = dev / 2 / np.sqrt(np.maximum(self.Gxx, 1e-300))
+                    if empirical:
+                        # K counts actual segments; nu/2 adjusts for overlap.
+                        val[self.K < 2] = np.nan
                 elif name == "ps":
                     val = self.psd * self.ENBW
 
@@ -1617,6 +1638,8 @@ class SpectrumResult:
             "ENBW",
             "psd",
             "asd",
+            "asd_dev",
+            "asd_emp_dev",
             "ps",
             "csd",
             "Gyx",
@@ -1877,7 +1900,8 @@ class SpectrumResult:
         unwrap : bool, optional
             For 'bode' plots, unwrap the phase angle. Defaults to True.
         errors : bool, optional
-            If True, plot error bands around the main trace. Defaults to False.
+            If True, plot error bands around the main trace. The ASD band
+            uses ``asd_dev``. Defaults to False.
         sigma : int, optional
             The number of standard deviations (sigma) to show in the error band.
             Defaults to 1.
@@ -1994,7 +2018,7 @@ class SpectrumResult:
 
         if errors:
             error_map = {
-                "asd": self.Gxx_dev / 2 / np.sqrt(np.maximum(self.Gxx, 1e-300)),
+                "asd": self.asd_dev,
                 "psd": self.Gxx_dev,
                 "coh": self.coh_dev,
                 "csd": self.Gxy_dev,

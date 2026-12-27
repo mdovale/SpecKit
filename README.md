@@ -250,8 +250,8 @@ the archive are in `docs/reference/mcp.md`.
   Immutable container with all results and helper methods.  
   Attributes are lazily computed and cached on demand:
   - `psd`, `asd`, `csd`, `tf`, `coh`, `ENBW`, …
-  - Errors: `Gxx_dev`, `Hxy_dev`, `coh_error`, etc.
-  - Empirical errors: `XY_emp_dev`, `Gxy_emp_dev`, …
+  - Errors: `asd_dev`, `Gxx_dev`, `Hxy_dev`, `coh_error`, …
+  - Empirical errors: `asd_emp_dev`, `XY_emp_dev`, `Gxy_emp_dev`, …
   - Utilities: `.plot()`, `.to_dataframe()`, `.get_rms()`, `.get_measurement()`.
 
 ---
@@ -283,6 +283,17 @@ SpecKit is designed for datasets with millions of samples. Performance comes fro
 ---
 
 ## Error Analysis and Welford’s Algorithm
+
+### ASD uncertainty
+For a single signal, `result.asd_dev` gives the analytic one-sigma width
+used by `result.plot("asd", errors=True)`. `result.asd_emp_dev` uses the
+measured scatter between segments. Both have the same units as `result.asd`
+(for example V/√Hz), not the units of the PSD (V²/Hz).
+
+With only one segment, the empirical width is `NaN`, not zero. Both
+widths are `None` for cross-spectra. These are first-order estimates,
+not confidence intervals. See [spectrum estimation](docs/reference/spectrum-estimation.md)
+for the propagation formula.
 
 ### Textbook formulas
 SpecKit implements Bendat & Piersol-style analytic formulas:

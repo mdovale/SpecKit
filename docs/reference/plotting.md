@@ -48,8 +48,10 @@ There is no spectral formula in this module. The only transform of the data
 is the optional square root in `asd_plot` when `psd=True`, and the y-limit
 padding in `autoscale_y`.
 
-`SpectrumResult.plot` chooses `asd` or `bode`, and its error band for an ASD
-is `Gxx_dev / (2 * sqrt(Gxx))`. That path does not call `asd_plot`.
+`SpectrumResult.plot` chooses `asd` or `bode`. For ASD, `errors=True`
+draws `asd ± sigma * asd_dev`. The analytic width and the separate
+empirical width `asd_emp_dev` are described in
+[spectrum estimation](spectrum-estimation.md). This path does not call `asd_plot`.
 
 ## Key files
 
