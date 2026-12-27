@@ -198,10 +198,11 @@ noise. The contract for that statement is
 count is `nu / 2`, which is in the archive. `K` includes overlapped
 segments.
 
-The first call on a machine compiles the Numba kernels and can take
-several seconds. A later call on this series takes about 0.08 s with a
-warm cache. `spectral_plan()` itself is a few milliseconds. The picture
-of progress is the plan, which exists before `compute`.
+When Numba is installed, the first call on a machine compiles the kernels
+and can take several seconds. A later call on this series takes about
+0.08 s with a warm cache. Without Numba the NumPy kernels run and that
+compile step is skipped. `spectral_plan()` itself is a few milliseconds.
+The picture of progress is the plan, which exists before `compute`.
 
 ## Related docs
 

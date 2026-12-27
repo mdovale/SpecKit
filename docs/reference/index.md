@@ -39,10 +39,11 @@ the reductions of that same one-sided mean (`spectral_matrix`,
 `partial_coherence`). That import loads
 Matplotlib and applies `default_rc`. It does not import pandas, `control`,
 `py7zr`, SymPy, `tqdm`, or `mcp`. Numba is pinned to the workqueue layer,
-and BLAS threads are set to 1, in `speckit/__init__.py`. Required dependencies are
-NumPy, SciPy, Matplotlib, and Numba. `import speckit` does not load
+and BLAS threads are set to 1, in `speckit/__init__.py`. `import speckit` does not load
 `speckit.mcp_api` or `speckit.mcp_server`. The server is the `mcp` extra,
-and that package requires Python 3.10 or newer.
+and that package requires Python 3.10 or newer. Required dependencies are
+NumPy, SciPy, and Matplotlib. Numba is the `accel` extra. If Numba is
+missing or cannot load, the NumPy kernels and the Python cascade run.
 
 `lpsd` calls `compute_spectrum`. The name does not select `lpsd_plan`.
 

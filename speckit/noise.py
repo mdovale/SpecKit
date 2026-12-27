@@ -43,7 +43,8 @@ IIR filters to shape white noise, as described by Plaszczynski.
 
 This implementation is highly optimized for performance and stability:
 1.  **Numba-JIT Acceleration**: The core filter cascade loop in `alpha_noise`
-    is Just-In-Time (JIT) compiled by Numba, providing C-like execution speed.
+    is Just-In-Time (JIT) compiled by Numba when that package loads. The same
+    function body runs in Python when Numba is missing or cannot load.
 2.  **Buffered Sampling**: A `get_sample()` method with an internal buffer
     amortizes the cost of generation, allowing for efficient single-sample
     retrieval in state-space models like Kalman filters. `get_series`
@@ -54,7 +55,8 @@ This implementation is highly optimized for performance and stability:
 4.  **Modular Class Structure**: A base class shares common logic, improving
     maintainability and reducing code duplication.
 
-Requires the `numba` library (`pip install numba`).
+Numba is optional (`pip install 'speckit[accel]'`). The cascade is the same
+loop with or without it.
 
 PSD conventions
 ---------------
@@ -84,14 +86,15 @@ https://doi.org/10.1142/S0219477507003635
 """
 
 from __future__ import annotations
+
 from typing import Callable, Optional, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from scipy import signal
 from scipy.signal import butter, lfilter
 
-import numba
-from scipy import signal
+from speckit.core import _njit
 
 _INDEX_LIMIT = np.iinfo(np.intp).max
 _DEFAULT_BUFFER_SIZE = 4096
@@ -196,18 +199,19 @@ def _read_from_buffer(
     return np.concatenate((head, fresh)), tail
 
 
-@numba.jit(nopython=True, cache=True)
+@_njit(cache=True)
 def _numba_lfilter_cascade(
     samples: np.ndarray,
     a_coeffs: np.ndarray,
     b_coeffs: np.ndarray,
     zi_states: np.ndarray,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Applies a cascade of IIR filters using Numba for high performance.
+    """Applies a cascade of IIR filters, compiled by Numba when it is loaded.
 
     This is a fast, numerically stable replacement for a Python loop over
     SciPy's `lfilter`. It processes the entire sample array through one filter
     at a time to maintain the same operational order as the original algorithm.
+    The same loop runs when Numba is unavailable.
 
     Parameters
     ----------
@@ -498,8 +502,8 @@ class red_noise(_base_colored_noise):
 class alpha_noise(_base_colored_noise):
     """Colored noise generator (1/f^alpha power spectrum).
 
-    This generator uses a Numba-accelerated cascade of first-order filters
-    to achieve a stable and high-performance simulation. Between `f_min`
+    This generator uses a cascade of first-order filters, accelerated by
+    Numba when available. Between `f_min`
     and `f_max` the two-sided PSD is ``f**-alpha`` (f in Hz), i.e. 1.0 at
     f=1 Hz. The level is the log-average of the cascade's own transfer
     function over one pole spacing at the centre of the band. From a decade

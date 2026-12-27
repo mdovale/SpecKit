@@ -28,12 +28,13 @@ dependencies = [
   "numpy",
   "scipy",
   "matplotlib",
-  "numba",
 ]
 
 [project.optional-dependencies]
 io = ["pandas", "py7zr"]
 dev = ["pytest", "build", "twine", "ruff", "tqdm", "pandas", "py7zr"]
+# Numba JIT for the Goertzel kernels and the colored-noise cascade.
+accel = ["numba"]
 # mcp 2.3.0 requires Python >= 3.10. The summary module stays on the 3.9 base.
 mcp = ["mcp>=2.3.0,<3"]
 

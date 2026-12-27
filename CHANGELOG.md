@@ -8,6 +8,10 @@ and gets at least a minor version bump.
 
 ### Fixed
 
+- SpecKit now installs and runs without Numba. Use `pip install 'speckit[accel]'`
+  for acceleration. If Numba is missing or cannot load, planning still works,
+  spectra and single bins use the NumPy kernels, and the same colored-noise
+  filter runs in Python. Kernel errors still propagate.
 - `get_sample` and `get_series` on `white_noise`, `red_noise`, `pink_noise`,
   and `alpha_noise` share one sample stream. A block read returns samples
   already held in the 4096-sample buffer before drawing the rest. Colored

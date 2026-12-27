@@ -59,6 +59,7 @@ from typing import Any, Callable, Dict, Optional, Sequence, TextIO, Tuple
 
 import numpy as np
 
+from speckit import core
 from speckit.analysis import SpectrumAnalyzer
 from speckit.cli_view import render_plan, render_spectrum
 from speckit.flattop import win_dict
@@ -76,7 +77,7 @@ examples:
   speckit spectrum series.npy --fs 10 --dry-run
   speckit spectrum series.npy --fs 10 --out - | head
 
-The first run on a machine compiles the kernels.
+With Numba installed, the first run on a machine compiles the kernels.
 """
 
 
@@ -825,6 +826,8 @@ def _use_braille(ascii_flag: bool) -> bool:
 
 
 def _thread_count() -> int:
+    if not core._NUMBA_ENABLED:
+        return 1
     try:
         from numba import get_num_threads
 

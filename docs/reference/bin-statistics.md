@@ -175,6 +175,12 @@ counter, so each test fails if the fallback did not run.
   tolerances. The Hann tests run the per-bin loop on both sides. These
   compare the plan-wide kernel with the NumPy per-bin loop.
 
+`tests/integration/test_optional_numba.py` starts a fresh interpreter that
+blocks Numba, then plans, estimates, and draws colored noise. The plan
+digest matches the Numba process. `Gxx` uses the same `rtol=5e-3` as the
+parity tests above. `Gxx_dev` and `compute_single_bin` are checked on that
+same series. A kernel that raises still raises.
+
 `test_gxy_is_conjugate_of_scipy_csd` compares `Gxy` with the conjugate of
 `scipy.signal.csd(x, y)` and `Hxy` with `csd(x, y) / csd(x, x)`. Where
 `coh > 0.2`, the median absolute phase difference is below 5 degrees.

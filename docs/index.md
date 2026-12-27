@@ -10,6 +10,8 @@ SpecKit estimates a spectrum on a logarithmic frequency axis. Segment length cha
 pip install speckit
 ```
 
+Numba is optional. Install it with `pip install 'speckit[accel]'`.
+
 ```bash
 conda install -c conda-forge speckit
 ```

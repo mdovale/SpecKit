@@ -58,7 +58,8 @@ n = ceil(4.5 * log10(ω_max / ω_min))
 ```
 
 first-order sections on poles spaced in log frequency, implemented by
-`_numba_lfilter_cascade` (direct form II transposed). Each section is the
+`_numba_lfilter_cascade` (direct form II transposed). Numba compiles that
+loop when it loads. The same loop runs in Python otherwise. Each section is the
 bilinear transform of `(s + ω_zero) / (s + ω_pole)`. Poles sit at
 `log10 ω_min + dp (i + 1/2 - α/4)` and zeros `dp α / 2` above them, with
 `dp = log10(ω_max / ω_min) / n`.

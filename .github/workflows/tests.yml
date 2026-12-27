@@ -19,6 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12"]
+        backend: [numba, numpy]
     env:
       MPLBACKEND: Agg
     steps:
@@ -29,6 +30,12 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e '.[dev,mcp]'
+          if [ "${{ matrix.backend }}" = numba ]; then
+            python -m pip install -e '.[dev,mcp,accel]'
+            python -c "from speckit import core; assert core._NUMBA_ENABLED"
+          else
+            python -m pip install -e '.[dev,mcp]'
+            python -c "from importlib.util import find_spec; assert find_spec('numba') is None"
+          fi
       - name: Test
         run: pytest -m "not slow and not lock"

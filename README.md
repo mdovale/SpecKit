@@ -65,6 +65,12 @@ Install from PyPI:
 pip install speckit
 ```
 
+SpecKit uses Numba if it loads and NumPy otherwise. To install Numba with SpecKit:
+
+```bash
+pip install 'speckit[accel]'
+```
+
 Or from conda-forge:
 
 ```bash
@@ -78,7 +84,7 @@ For development:
 ```bash
 git clone https://github.com/mdovale/speckit.git
 cd speckit
-pip install -e '.[dev]'
+pip install -e '.[dev,accel]'
 ```
 
 ---
@@ -268,8 +274,8 @@ SpecKit is designed for datasets with millions of samples. Performance comes fro
    - Expensive objects like windows and polynomial bases are cached per segment length.
 
 4. **Fallback to NumPy**  
-   - If Numba is unavailable, pure-NumPy helpers vectorize segment processing.
-   - NumPy path uses highly optimized `polyfit`/`polyval` for detrending.
+   - If Numba is missing or cannot load, the per-bin NumPy kernels run.
+   - The colored-noise cascade is the same loop, compiled when Numba loads.
 
 5. **Single-Bin Evaluation**  
    - `.compute_single_bin()` avoids planning full spectra and is highly efficient for probing specific frequencies.

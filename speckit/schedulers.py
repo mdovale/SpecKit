@@ -39,7 +39,6 @@ import math
 import sys
 from typing import Any, Dict, List, Sequence
 
-import numba
 import numpy as np
 
 logger = logging.getLogger(__name__)

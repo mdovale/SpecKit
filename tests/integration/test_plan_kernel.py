@@ -38,7 +38,6 @@
 
 from __future__ import annotations
 
-import numba
 import numpy as np
 import pytest
 
@@ -117,6 +116,8 @@ def test_kernel_equals_the_per_bin_loop_on_the_lock_series(order, channels):
 
 def test_kernel_bytes_do_not_depend_on_the_thread_count():
     """One thread and the full pool deal the bins differently, same bytes."""
+    import numba
+
     _x, pair = _locked_series()
     full = compute_spectrum(pair, _LOCK_FS, order=0, **_LOCK_KW)
     threads = numba.get_num_threads()
