@@ -58,7 +58,6 @@ from .matrix import (
     whitening_matrix,
 )
 from .plan import SpectralPlan
-from .plotting import default_rc
 from .response import BinResponse
 
 __all__ = [
@@ -69,7 +68,6 @@ __all__ = [
     "SpectrumResult",
     "compute_single_bin",
     "compute_spectrum",
-    "default_rc",
     "lpsd",
     "numba_status",
     "partial_coherence",
@@ -78,3 +76,21 @@ __all__ = [
     "spectral_matrix",
     "whitening_matrix",
 ]
+
+# Importing the plotting module also applies SpecKit's Matplotlib style.
+# Every estimate works without Matplotlib, so a missing one is not an error.
+try:
+    from .plotting import default_rc  # noqa: F401
+except ModuleNotFoundError as error:
+    if (error.name or "").partition(".")[0] != "matplotlib":
+        raise
+
+    def __getattr__(name):
+        if name == "default_rc":
+            raise ImportError(
+                "speckit.default_rc needs Matplotlib, which is not installed"
+            )
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+else:
+    __all__.append("default_rc")

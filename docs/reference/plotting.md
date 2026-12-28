@@ -1,9 +1,11 @@
 # Plotting
 
 `speckit.plotting` builds Matplotlib figures for time series and spectra.
-`import speckit` exports `default_rc` and applies it to `matplotlib.rcParams`.
-`SpectrumResult.plot` is a separate method on the result object
-([spectrum-estimation.md](spectrum-estimation.md)).
+When Matplotlib is installed, `import speckit` exports `default_rc` and
+applies it to `matplotlib.rcParams`. When Matplotlib is missing,
+`import speckit` still succeeds, and `speckit.default_rc` raises
+`ImportError`. `SpectrumResult.plot` is a separate method on the result
+object ([spectrum-estimation.md](spectrum-estimation.md)).
 
 ## Goal
 
@@ -56,7 +58,8 @@ empirical width `asd_emp_dev` are described in
 ## Key files
 
 - `speckit/plotting.py`
-- `speckit/__init__.py` — exports `default_rc` and therefore applies it
+- `speckit/__init__.py` — exports `default_rc` when Matplotlib is
+  installed, and therefore applies it
 - `speckit/analysis.py` — `SpectrumResult.plot`
 - `notebooks/0.0_quickstart.ipynb`
 

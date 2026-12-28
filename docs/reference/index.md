@@ -36,9 +36,11 @@ Out:
 (`SpectralPlan`), one bin's response (`BinResponse`), the Numba status
 (`NumbaStatus`, `numba_status`), and the reductions of that same
 one-sided mean (`spectral_matrix`, `residual_spectrum`,
-`whitening_matrix`, `shrunk_matrix`, `partial_coherence`). That
-import also exports `default_rc`, loads Matplotlib, and applies
-`default_rc`. The import does not load pandas, `control`,
+`whitening_matrix`, `shrunk_matrix`, `partial_coherence`). When
+Matplotlib is installed, that import also exports `default_rc`, loads
+Matplotlib, and applies `default_rc`. When Matplotlib is missing, the
+import still succeeds and estimates still run; `speckit.default_rc`
+raises `ImportError`. The import does not load pandas, `control`,
 `py7zr`, SymPy, `tqdm`, or `mcp`. Numba is pinned to the workqueue layer,
 and BLAS threads are set to 1, in `speckit/__init__.py`. `import speckit`
 does not load `speckit.mcp_api` or `speckit.mcp_server`. The server is

@@ -25,6 +25,10 @@ and gets at least a minor version bump.
   returns `NumbaStatus(enabled, reason)`. `reason` is `None` when the
   kernels run. Otherwise it holds the Numba import error, or says that
   Numba was switched off in this process.
+- `import speckit` succeeds when Matplotlib is missing. Estimates still
+  run. `speckit.default_rc` then raises `ImportError`. With Matplotlib
+  installed, the import still loads it, applies `default_rc`, and exports
+  `default_rc`. Matplotlib remains a required dependency.
 - `SpectrumResult.asd_dev` and `asd_emp_dev` give analytic and empirical
   one-sigma widths in the same units as the one-sided ASD. Both are `None`
   for cross-spectra. Empirical widths are `NaN` where fewer than two

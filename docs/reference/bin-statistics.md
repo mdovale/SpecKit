@@ -183,7 +183,8 @@ blocks Numba, then plans, estimates, and draws colored noise. The plan
 digest matches the Numba process. `Gxx` uses the same `rtol=5e-3` as the
 parity tests above. `Gxx_dev` and `compute_single_bin` are checked on that
 same series. A kernel that raises still raises. The same file checks that
-`numba_status()` follows `_NUMBA_ENABLED`.
+`numba_status()` follows `_NUMBA_ENABLED`, and that `import speckit`
+succeeds when Matplotlib is missing.
 
 `test_gxy_is_conjugate_of_scipy_csd` compares `Gxy` with the conjugate of
 `scipy.signal.csd(x, y)` and `Hxy` with `csd(x, y) / csd(x, x)`. Where

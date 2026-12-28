@@ -110,6 +110,65 @@ def test_numba_status_follows_the_switch(monkeypatch):
     assert ("switched off" in status.reason) is loaded
 
 
+def test_import_with_matplotlib_exports_default_rc():
+    """With Matplotlib installed, import speckit still exports default_rc."""
+    import sys
+
+    import speckit
+
+    assert "matplotlib" in sys.modules
+    assert "default_rc" in speckit.__all__
+    assert speckit.default_rc["figure.dpi"] == 150
+
+
+def test_import_without_matplotlib(tmp_path):
+    """Estimates need no Matplotlib; only the plot style reports it missing."""
+    # Shadow Matplotlib with a finder that behaves like a missing package.
+    (tmp_path / "check.py").write_text(
+        "import sys\n"
+        "class Block:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name.partition('.')[0] == 'matplotlib':\n"
+        "            raise ModuleNotFoundError(f'No module named {name!r}', name=name)\n"
+        "sys.meta_path.insert(0, Block())\n"
+        "import numpy as np\n"
+        "import speckit\n"
+        "from speckit import *\n"
+        "assert 'matplotlib' not in sys.modules\n"
+        "assert 'default_rc' not in speckit.__all__\n"
+        "x = np.random.default_rng(0).standard_normal(2000)\n"
+        "assert np.isfinite(speckit.compute_spectrum(x, fs=20.0).asd).all()\n"
+        "try:\n"
+        "    speckit.default_rc\n"
+        "except ImportError as error:\n"
+        "    assert 'Matplotlib' in str(error)\n"
+        "else:\n"
+        "    raise AssertionError('default_rc loaded')\n"
+        "assert not hasattr(speckit, 'missing_name')\n"
+    )
+    subprocess.run(
+        [sys.executable, str(tmp_path / "check.py")],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        check=True,
+    )
+
+
+def test_broken_matplotlib_still_fails_import(tmp_path):
+    """An ImportError from Matplotlib is not treated as a missing install."""
+    (tmp_path / "matplotlib.py").write_text(
+        "raise ImportError('matplotlib is broken')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", "import speckit"],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), *sys.path])},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "matplotlib is broken" in proc.stderr
+
+
 def test_bin_stats_does_not_swallow_kernel_errors(monkeypatch):
     """A Numba kernel error leaves ``_bin_stats``; it does not fall back."""
     if not core._NUMBA_ENABLED:
