@@ -33,17 +33,21 @@ Out:
 
 `import speckit` exports the estimator (`compute_spectrum`, `lpsd`,
 `compute_single_bin`, `SpectrumAnalyzer`, `SpectrumResult`), the plan
-(`SpectralPlan`), one bin's response (`BinResponse`), `default_rc`, and
-the reductions of that same one-sided mean (`spectral_matrix`,
-`residual_spectrum`, `whitening_matrix`, `shrunk_matrix`,
-`partial_coherence`). That import loads
-Matplotlib and applies `default_rc`. It does not import pandas, `control`,
+(`SpectralPlan`), one bin's response (`BinResponse`), the Numba status
+(`NumbaStatus`, `numba_status`), and the reductions of that same
+one-sided mean (`spectral_matrix`, `residual_spectrum`,
+`whitening_matrix`, `shrunk_matrix`, `partial_coherence`). That
+import also exports `default_rc`, loads Matplotlib, and applies
+`default_rc`. The import does not load pandas, `control`,
 `py7zr`, SymPy, `tqdm`, or `mcp`. Numba is pinned to the workqueue layer,
-and BLAS threads are set to 1, in `speckit/__init__.py`. `import speckit` does not load
-`speckit.mcp_api` or `speckit.mcp_server`. The server is the `mcp` extra,
-and that package requires Python 3.10 or newer. Required dependencies are
-NumPy, SciPy, and Matplotlib. Numba is the `accel` extra. If Numba is
-missing or cannot load, the NumPy kernels and the Python cascade run.
+and BLAS threads are set to 1, in `speckit/__init__.py`. `import speckit`
+does not load `speckit.mcp_api` or `speckit.mcp_server`. The server is
+the `mcp` extra, and that package requires Python 3.10 or newer.
+Required dependencies are NumPy, SciPy, and Matplotlib. Numba is the
+`accel` extra. If Numba is missing or cannot load, the NumPy kernels and
+the Python cascade run. `speckit.numba_status()` reports whether the
+Numba kernels run. If they do not, `reason` holds the import error, or
+says that Numba was switched off in this process.
 
 `lpsd` calls `compute_spectrum`. The name does not select `lpsd_plan`.
 

@@ -46,7 +46,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from speckit import SpectrumAnalyzer, analysis, core
+from speckit import SpectrumAnalyzer, analysis, core, numba_status
 from speckit.cli import _thread_count
 from speckit.noise import pink_noise
 
@@ -98,6 +98,18 @@ def test_optional_numba(tmp_path, error):
             assert_allclose(data[key], expected[key], rtol=5e-3, atol=5e-12)
 
 
+def test_numba_status_follows_the_switch(monkeypatch):
+    """The status names the load error, or says that Numba was switched off."""
+    loaded = core._NUMBA_ERROR is None
+    status = numba_status()
+    assert status.enabled is core._NUMBA_ENABLED
+    assert (status.reason is None) is status.enabled
+    monkeypatch.setattr(core, "_NUMBA_ENABLED", False)
+    status = numba_status()
+    assert status.enabled is False
+    assert ("switched off" in status.reason) is loaded
+
+
 def test_bin_stats_does_not_swallow_kernel_errors(monkeypatch):
     """A Numba kernel error leaves ``_bin_stats``; it does not fall back."""
     if not core._NUMBA_ENABLED:
@@ -130,5 +142,11 @@ def test_plan_kernel_errors_are_not_swallowed(monkeypatch):
 
 if __name__ == "__main__":
     assert not core._NUMBA_ENABLED
+    status = numba_status()
+    assert not status.enabled
+    assert status.reason in (
+        "ModuleNotFoundError: Numba unavailable",
+        "RuntimeError: Numba unavailable",
+    )
     assert _thread_count() == 1
     np.savez(sys.argv[1], **_estimate())

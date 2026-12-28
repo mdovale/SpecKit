@@ -49,6 +49,7 @@ from .analysis import (
     compute_spectrum,
     lpsd,
 )
+from .core import NumbaStatus, numba_status
 from .matrix import (
     partial_coherence,
     residual_spectrum,
@@ -62,6 +63,7 @@ from .response import BinResponse
 
 __all__ = [
     "BinResponse",
+    "NumbaStatus",
     "SpectralPlan",
     "SpectrumAnalyzer",
     "SpectrumResult",
@@ -69,6 +71,7 @@ __all__ = [
     "compute_spectrum",
     "default_rc",
     "lpsd",
+    "numba_status",
     "partial_coherence",
     "residual_spectrum",
     "shrunk_matrix",

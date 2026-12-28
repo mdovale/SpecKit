@@ -48,6 +48,9 @@ shape `(L, order + 1)`. Only orders 1 and 2 are accepted.
 `__init__.py` sets the Numba layer to `workqueue` and BLAS threads to 1. If
 Numba cannot be imported, `_NUMBA_ENABLED` is false and `_njit` is a no-op,
 so the Goertzel function bodies still run as Python.
+`speckit.numba_status()` returns whether those kernels run. `enabled`
+follows `_NUMBA_ENABLED`. When the kernels do not run, `reason` is the
+import error, or a sentence saying Numba was switched off in this process.
 
 `compute()` takes one of two paths. Both return the same bytes for `MXX`,
 `MYY`, `mu_r`, `mu_i`, `M2`, `S1`, and `S2`.
@@ -179,7 +182,8 @@ counter, so each test fails if the fallback did not run.
 blocks Numba, then plans, estimates, and draws colored noise. The plan
 digest matches the Numba process. `Gxx` uses the same `rtol=5e-3` as the
 parity tests above. `Gxx_dev` and `compute_single_bin` are checked on that
-same series. A kernel that raises still raises.
+same series. A kernel that raises still raises. The same file checks that
+`numba_status()` follows `_NUMBA_ENABLED`.
 
 `test_gxy_is_conjugate_of_scipy_csd` compares `Gxy` with the conjugate of
 `scipy.signal.csd(x, y)` and `Hxy` with `csd(x, y) / csd(x, x)`. Where

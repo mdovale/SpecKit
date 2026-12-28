@@ -21,6 +21,10 @@ and gets at least a minor version bump.
 
 ### Added
 
+- `speckit.numba_status()` reports whether the Numba kernels run. It
+  returns `NumbaStatus(enabled, reason)`. `reason` is `None` when the
+  kernels run. Otherwise it holds the Numba import error, or says that
+  Numba was switched off in this process.
 - `SpectrumResult.asd_dev` and `asd_emp_dev` give analytic and empirical
   one-sigma widths in the same units as the one-sided ASD. Both are `None`
   for cross-spectra. Empirical widths are `NaN` where fewer than two

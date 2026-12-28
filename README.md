@@ -65,7 +65,9 @@ Install from PyPI:
 pip install speckit
 ```
 
-SpecKit uses Numba if it loads and NumPy otherwise. To install Numba with SpecKit:
+SpecKit uses Numba if it loads and NumPy otherwise. Call
+`speckit.numba_status()` to see which path is active. To install Numba with
+SpecKit:
 
 ```bash
 pip install 'speckit[accel]'

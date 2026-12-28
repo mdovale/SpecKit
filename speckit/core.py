@@ -56,6 +56,8 @@ from __future__ import annotations
 __all__ = [
     "_NUMBA_ENABLED",
     "BinStats",
+    "NumbaStatus",
+    "numba_status",
     "_build_Q",
     # helpers
     "_goertzel_real_imag",
@@ -113,8 +115,10 @@ try:
     from numba import njit as _njit, prange as _prange
 
     _NUMBA_ENABLED = True
-except Exception:  # pragma: no cover
+    _NUMBA_ERROR: str | None = None
+except Exception as error:  # pragma: no cover
     _NUMBA_ENABLED = False
+    _NUMBA_ERROR = f"{type(error).__name__}: {error}"
 
     def _njit(
         *args: Any, **kwargs: Any
@@ -126,6 +130,48 @@ except Exception:  # pragma: no cover
 
     def _prange(*args: Any, **kwargs: Any) -> range:
         return range(*args)
+
+
+class NumbaStatus(NamedTuple):
+    """
+    Whether SpecKit uses its Numba kernels.
+
+    enabled : bool
+        True when ``_NUMBA_ENABLED`` is true, so the Numba kernels run.
+    reason : str or None
+        Why the NumPy kernels run. ``None`` when ``enabled`` is true.
+    """
+
+    enabled: bool
+    reason: str | None
+
+
+def numba_status() -> NumbaStatus:
+    """
+    Report whether the Numba kernels run.
+
+    The result follows ``_NUMBA_ENABLED`` at call time. Assigning
+    ``speckit.core._NUMBA_ENABLED = False`` therefore makes ``enabled``
+    false.
+
+    Returns
+    -------
+    NumbaStatus
+        ``enabled`` is true when the Numba kernels run, and ``reason`` is
+        then ``None``. When the kernels do not run, ``reason`` holds the
+        type and text of the Numba import error, or a sentence saying that
+        Numba was switched off in this process.
+
+    Examples
+    --------
+    >>> import speckit
+    >>> speckit.numba_status().enabled in (True, False)
+    True
+    """
+    if _NUMBA_ENABLED:
+        return NumbaStatus(True, None)
+    reason = _NUMBA_ERROR or "Numba loaded, but it was switched off in this process"
+    return NumbaStatus(False, reason)
 
 
 # Typed container for readability (not used inside nopython regions) ----------
