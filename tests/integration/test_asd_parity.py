@@ -38,6 +38,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -54,11 +57,30 @@ _KW = {
     "olap": 0.5,
     "scheduler": "vectorized_ltf",
 }
-# On macOS arm64, the largest absolute and relative differences across
-# the seven arrays were 1.63e-12 and 9.25e-12. These bounds are specific
-# to this record and its scale, not the PSD tolerances.
+# rtol=1e-9 and atol=1e-11. These bounds belong to this record and its
+# scale. Against the committed macOS arm64 Numba reference, f, K, nu and
+# the NaN positions matched exactly, and the plan digest matched
+# 8d2f75b3afe7c9f90e032e53cf8a4fa5abb659cb717def1325837126e8a93885.
+# Largest absolute error, relative error, and fraction of the limit:
+# macOS arm64 Numba, Python 3.14.2, NumPy 2.4.6, Numba 0.68.1:
+#   0, 0, 0.
+# macOS arm64 NumPy fallback, Python 3.14.2, NumPy 2.4.6:
+#   1.625422e-12, 9.248024e-12, 0.006267.
+# Windows x64 Numba, Python 3.13.14, NumPy 2.5.5, Numba 0.68.1:
+#   3.108624e-15, 2.186319e-14, 1.789e-5.
+# Windows x64 NumPy fallback, Python 3.13.14, NumPy 2.5.5:
+#   1.625367e-12, 9.250169e-12, 0.006268.
+# Pyodide 314.0.8 NumPy fallback, Python 3.14.2, NumPy 2.4.6,
+# Chromium 150.0.7871.250: 1.624978e-12, 9.253965e-12, 0.006271.
+# In-process Numba versus NumPy used 1.625422e-12, 9.248024e-12,
+# 0.006267 on macOS arm64 and 1.624700e-12, 9.250334e-12, 0.006268
+# on Windows x64.
 _RTOL = 1e-9
 _ATOL = 1e-11
+_DIGEST = "8d2f75b3afe7c9f90e032e53cf8a4fa5abb659cb717def1325837126e8a93885"
+_REF_PATH = (
+    Path(__file__).resolve().parent / "data" / "asd_parity_macos_arm64_numba.json"
+)
 
 
 def _estimate():
@@ -75,6 +97,34 @@ def _curves(result):
         curves[f"{name} lower"] = result.asd - width
         curves[f"{name} upper"] = result.asd + width
     return curves
+
+
+def _from_hex(values):
+    """Return a float64 array from ``float.hex()`` strings, with ``nan`` kept."""
+    out = np.empty(len(values), dtype=np.float64)
+    for i, text in enumerate(values):
+        out[i] = np.nan if text == "nan" else float.fromhex(text)
+    return out
+
+
+def _load_reference():
+    """Load the macOS arm64 Numba ASD reference stored as hex float64."""
+    with _REF_PATH.open(encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _assert_curve_parity(name, actual, expected, freq):
+    """Fail with the worst bin when ``actual`` leaves the ASD parity bound."""
+    np.testing.assert_array_equal(np.isnan(actual), np.isnan(expected))
+    error = np.abs(actual - expected)
+    limit = _ATOL + _RTOL * np.abs(expected)
+    i = np.nanargmax(error / limit)
+    if error[i] > limit[i]:
+        relative = error[i] / abs(expected[i]) if expected[i] else np.inf
+        pytest.fail(
+            f"{name}: bin {i} at {freq[i]:.12g} Hz, "
+            f"abs {error[i]:.6e}, rel {relative:.6e}, limit {limit[i]:.6e}"
+        )
 
 
 def test_asd_fixture_arrays():
@@ -113,13 +163,21 @@ def test_asd_numba_numpy_parity(monkeypatch):
     np.testing.assert_array_equal(result_nb.K, result_np.K)
     actual = _curves(result_np)
     for name, expected in _curves(result_nb).items():
-        np.testing.assert_array_equal(np.isnan(actual[name]), np.isnan(expected))
-        error = np.abs(actual[name] - expected)
-        limit = _ATOL + _RTOL * np.abs(expected)
-        i = np.nanargmax(error / limit)
-        if error[i] > limit[i]:
-            relative = error[i] / abs(expected[i]) if expected[i] else np.inf
-            pytest.fail(
-                f"{name}: bin {i} at {result_nb.f[i]:.12g} Hz, "
-                f"abs {error[i]:.6e}, rel {relative:.6e}, limit {limit[i]:.6e}"
-            )
+        _assert_curve_parity(name, actual[name], expected, result_nb.f)
+
+
+def test_asd_macos_arm64_reference():
+    """Installed-backend ASD arrays match the committed macOS arm64 Numba reference."""
+    ref = _load_reference()
+    plan, result = _estimate()
+    assert result.f.size == 33
+    assert ref["n_bins"] == 33
+    assert plan.digest() == _DIGEST
+    assert ref["digest"] == _DIGEST
+    np.testing.assert_array_equal(result.f, _from_hex(ref["f"]))
+    np.testing.assert_array_equal(result.K, np.asarray(ref["K"], dtype=result.K.dtype))
+    np.testing.assert_array_equal(result.nu, _from_hex(ref["nu"]))
+    actual = _curves(result)
+    assert ref["arrays"].keys() == actual.keys()
+    for name, hex_values in ref["arrays"].items():
+        _assert_curve_parity(name, actual[name], _from_hex(hex_values), result.f)
