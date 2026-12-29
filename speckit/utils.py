@@ -34,8 +34,11 @@
 # export authority as may be required before exporting such information to
 # foreign countries or providing access to foreign persons.
 #
+from __future__ import annotations
+
 import math
-from typing import Any, Callable, Dict, List, Optional, Sequence, TypeVar
+from collections.abc import Sequence
+from typing import Any, Callable, TypeVar
 
 _K = TypeVar("_K")
 
@@ -44,10 +47,10 @@ MAX_JDES = 1000000
 
 
 def find_Jdes_binary_search(
-    scheduler: Callable[..., Dict[str, Any]],
+    scheduler: Callable[..., dict[str, Any]],
     target_nf: int,
     **args: Any,
-) -> Optional[int]:
+) -> int | None:
     """Performs a binary search to find the `Jdes` for a scheduler.
 
     This utility function iteratively calls a given scheduler to find the
@@ -154,6 +157,95 @@ def kaiser_alpha(psll: float) -> float:
     return ((((a3 * x) + a2) * x) + a1) * x + a0
 
 
+# Limiting first-null half-widths in DFT bins. Hann is the Hanning window.
+# Flat-top values follow Heinzel, Rüdiger, and Schilling (2002). FTSRS is
+# tabulated as 4.72 bins; the cosine-sum transform null is 4.71886 bins.
+_HANN_HALF_WIDTH = 2.0
+_FLAT_TOP_HALF_WIDTH = {
+    "sft3f": 3.0,
+    "sft3m": 3.0,
+    "ftni": 3.0,
+    "sft4f": 4.0,
+    "sft5f": 5.0,
+    "sft4m": 4.0,
+    "fthp": 4.0,
+    "hft70": 4.0,
+    "ftsrs": 4.72,
+    "ftsr": 4.72,
+    "sft5m": 5.0,
+    "hft90d": 5.0,
+    "hft95": 5.0,
+    "hft116d": 6.0,
+    "hft144d": 7.0,
+    "hft169d": 8.0,
+    "hft196d": 9.0,
+    "hft223d": 10.0,
+    "hft248d": 11.0,
+}
+
+
+def window_half_width(window: Any, psll: float | None = 200) -> float | None:
+    """Calculates the limiting first-null half-width of a named window, in bins.
+
+    The half-width is the distance from the peak of the window transform to
+    its first null, measured in DFT bins of the segment. A plan row whose
+    fractional bin ``b`` is smaller than this width has a main lobe that
+    reaches 0 Hz. The scheduler default ``bmin = 1`` is unchanged; this
+    value is the window quantity that a first-null diagnostic compares
+    with ``b``.
+
+    Parameters
+    ----------
+    window : str
+        Window name. Accepts the analyzer ``win_name`` variants: ``kaiser``,
+        ``hann`` or ``hanning``, a ``win_dict`` key, and the lowercased
+        form of those keys. ``FTSR`` is accepted as the function name of
+        ``FTSRS``. Matching is case-insensitive. A non-string value
+        returns ``None``.
+    psll : float or None, optional
+        Peak side-lobe level in dB for a Kaiser window. Defaults to 200.
+        Ignored for every other window, including when the value is
+        ``None``. A Kaiser call with ``psll=None`` uses 200.
+
+    Returns
+    -------
+    float or None
+        Half-width in bins. ``None`` when ``window`` is not a supported
+        name, including ``custom_win`` and any other custom window.
+
+    Notes
+    -----
+    Kaiser uses the continuous-window formula
+    ``sqrt(1 + (beta / pi)**2)`` with ``beta = pi * kaiser_alpha(psll)``.
+    At ``psll = 200``, ``kaiser_alpha`` is about 8.085888, ``beta`` is
+    about 25.402566, and the half-width is about 8.147489 bins.
+
+    Hann returns 2. Flat-top names return the Heinzel 2002 first-zero
+    figures. FTSRS is tabulated as 4.72 bins.
+
+    These numbers are limiting values of the window transform. Finite
+    samples can sit at a slightly different first null. ``numpy.hanning(L)``
+    has its first null at ``2 L / (L - 1)`` bins. The analyzer Kaiser
+    samples ``numpy.kaiser(L + 1, beta)[:-1]`` approach the formula as
+    ``L`` grows. The periodic flat-top samples already place the first
+    null on the tabulated bin at moderate ``L``.
+
+    See Also
+    --------
+    kaiser_alpha : Kaiser shape parameter from the peak side-lobe level.
+    """
+    if not isinstance(window, str):
+        return None
+    name = window.strip().lower()
+    if name == "kaiser":
+        level = 200.0 if psll is None else float(psll)
+        alpha = kaiser_alpha(level)
+        return math.sqrt(1.0 + alpha * alpha)
+    if name in ("hann", "hanning"):
+        return _HANN_HALF_WIDTH
+    return _FLAT_TOP_HALF_WIDTH.get(name)
+
+
 def kaiser_rov(alpha: float) -> float:
     """Calculates the recommended fractional overlap for a Kaiser window.
 
@@ -213,7 +305,7 @@ def round_half_up(val: float) -> int:
     return x
 
 
-def chunker(iter: Sequence[Any], chunk_size: int) -> List[Any]:
+def chunker(iter: Sequence[Any], chunk_size: int) -> list[Any]:
     """Splits an iterable into smaller lists of a fixed size.
 
     This function takes a sequence (like a list or tuple) and divides it
@@ -248,7 +340,7 @@ def chunker(iter: Sequence[Any], chunk_size: int) -> List[Any]:
 
 def is_function_in_dict(
     function_to_check: Callable[..., Any],
-    function_dict: Dict[_K, Callable[..., Any]],
+    function_dict: dict[_K, Callable[..., Any]],
 ) -> bool:
     """Checks if a function object exists as a value in a dictionary.
 
@@ -272,8 +364,8 @@ def is_function_in_dict(
 
 def get_key_for_function(
     function_to_check: Callable[..., Any],
-    function_dict: Dict[_K, Callable[..., Any]],
-) -> Optional[_K]:
+    function_dict: dict[_K, Callable[..., Any]],
+) -> _K | None:
     """Performs a reverse lookup to find the key for a given function value.
 
     Iterates through a dictionary to find which key corresponds to the given
