@@ -50,6 +50,7 @@ from .analysis import (
     lpsd,
 )
 from .core import NumbaStatus, numba_status
+from .design import design_spectrum
 from .matrix import (
     partial_coherence,
     residual_spectrum,
@@ -68,6 +69,7 @@ __all__ = [
     "SpectrumResult",
     "compute_single_bin",
     "compute_spectrum",
+    "design_spectrum",
     "lpsd",
     "numba_status",
     "partial_coherence",

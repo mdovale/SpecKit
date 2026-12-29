@@ -73,6 +73,8 @@ if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
+    from speckit.diagnostics import PlanDiagnostics
+
 from .core import (
     _bin_stats,
     _build_Q,
@@ -614,6 +616,44 @@ class SpectrumAnalyzer:
 
         self._plan_cache = plan_output
         return self._plan_cache
+
+    def diagnose_plan(
+        self,
+        *,
+        band: tuple[float, float] | None = None,
+        max_delay: float | None = None,
+        adjacent: bool = False,
+    ) -> PlanDiagnostics:
+        """Predict the plan's response and scatter without computing a spectrum.
+
+        Parameters
+        ----------
+        band : tuple of float, optional
+            Restrict the existing plan to an inclusive frequency range in Hz.
+        max_delay : float, optional
+            Evaluate the gain at this delay in seconds (whole samples only).
+            This checks one lag, not all smaller lags.
+        adjacent : bool, optional
+            Calculate correlations between neighboring power estimates.
+
+        Returns
+        -------
+        PlanDiagnostics
+            Bandwidths, white gain, relative PSD scatter and work per plan.
+            The exact scatter and correlations assume real Gaussian white
+            noise. They are not confidence limits for a colored spectrum.
+
+        Raises
+        ------
+        ValueError
+            If the band is empty or invalid, the delay is invalid, or a
+            window or projected response is degenerate.
+        TypeError
+            If ``adjacent`` is not boolean.
+        """
+        from speckit.diagnostics import diagnose_plan
+
+        return diagnose_plan(self, band=band, max_delay=max_delay, adjacent=adjacent)
 
     def spectral_plan(self) -> SpectralPlan:
         """Return the immutable plan beside the dict from ``plan``.
