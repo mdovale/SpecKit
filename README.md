@@ -17,16 +17,50 @@
 
 **SpecKit** is a high-performance Python toolkit for advanced spectral analysis, designed for scientists and engineers who require high-fidelity, high-dynamic-range spectral estimates.
 
-The library's core feature is its **logarithmically-spaced frequency scheduling algorithm**. Unlike traditional methods such as Welch’s, which use a fixed segment length and resolution across all frequencies, SpecKit dynamically adjusts the frequency resolution. The result is that, for a given dataset, this method provides many more high-resolution spectral estimates at low frequencies, while minimizing statistical uncertainty (via more averages) at high frequencies. This method is ideally suited for analyzing signals that span many decades in frequency.
+SpecKit varies the segment length with frequency. Long segments give
+fine Fourier spacing at low frequencies. At high frequencies shorter
+segments leave more periodograms to average. The default logarithmic
+schedule is a compromise between these two aims.
 
-Built on rigorous, textbook-backed theory, SpecKit also provides **comprehensive error analysis** for all its estimates, making it a reliable tool for scientific research.
+### Choosing a measurement (development version)
+
+What if you need 0.5 Hz spacing and 10% relative PSD scatter near 20 Hz?
+With 4096 samples at 200 Hz and the default overlap, that spacing requires
+at least 400 samples per segment. At most 40 segments fit. Even if they
+were independent, their nominal relative scatter would be 15.8%.
+
+```python
+import speckit as sk
+
+design = sk.design_spectrum(
+    N=4096, fs=200.0, band=(18.0, 22.0),
+    max_spacing=0.5, max_relative_psd_std=0.10,
+    candidates=[{"Lmin": 400, "Kdes": 400}], try_N=16384,
+)
+print(design.reasons)
+print("Longer record meets both limits:", design.extra_verified)
+```
+
+The longer record meets both limits with these settings. It gives 172
+overlapping segments of 400 samples and about 8.1% relative scatter in
+the white Gaussian model. Requesting 400 segments does not guarantee 400.
+
+For existing data, `sk.SpectrumAnalyzer(x, fs).diagnose_plan(adjacent=True)`
+reports the bandwidth, white-noise response, scatter and correlation
+between neighboring estimates. The exact scatter and correlations assume
+real Gaussian white noise. They do not bound leakage from spectral lines.
+
+The [design guide](docs/reference/measurement-design.md) and
+[worked notebook](notebooks/1.19_measurement-design.ipynb) cover the five
+controls and the separate **experimental** pilot-based comparison.
+These additions are not in the 1.1.0 release.
 
 ---
 
 ## Key Features
 
 - **Logarithmic Frequency Scheduling**  
-  Dynamically adapts segment length and averaging to deliver optimal resolution and stability across the entire frequency spectrum.
+  Records the frequencies, segment lengths and starts actually used.
 
 - **High-Performance Engine**  
   Leverages [`numba`](https://numba.pydata.org/) for JIT-compiling and parallelizing performance-critical code. Provides pure NumPy fallbacks for full portability.

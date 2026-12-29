@@ -33,7 +33,8 @@ Out:
 
 `import speckit` exports the estimator (`compute_spectrum`, `lpsd`,
 `compute_single_bin`, `SpectrumAnalyzer`, `SpectrumResult`), the plan
-(`SpectralPlan`), one bin's response (`BinResponse`), the Numba status
+(`SpectralPlan`), the [plan search](measurement-design.md)
+(`design_spectrum`), one bin's response (`BinResponse`), the Numba status
 (`NumbaStatus`, `numba_status`), and the reductions of that same
 one-sided mean (`spectral_matrix`, `residual_spectrum`,
 `whitening_matrix`, `shrunk_matrix`, `partial_coherence`). When

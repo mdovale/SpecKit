@@ -18,7 +18,8 @@ statistics in `speckit/core.py`, the logarithmic plans in
 
 The public estimator is that one-sided WOSA mean. `import speckit` exports
 the estimator (`compute_spectrum`, `SpectrumAnalyzer`, `SpectrumResult`),
-its plan (`SpectralPlan`), one bin's response (`BinResponse`), and
+its plan (`SpectralPlan`), a finite plan search (`design_spectrum`),
+one bin's response (`BinResponse`), and
 reductions of the same WOSA spectral matrix (`spectral_matrix`,
 `residual_spectrum`, `whitening_matrix`, `shrunk_matrix`,
 `partial_coherence`). `SpectrumAnalyzer` keeps `vectorized_ltf_plan`. The
@@ -127,6 +128,13 @@ same `L` on every bin. The measured differences are in
 [frequency-scheduling.md](frequency-scheduling.md).
 
 `vectorized_ltf_plan` remains the rule of thumb described above.
+The [measurement design guide](measurement-design.md) explains how
+`SpectrumAnalyzer.diagnose_plan()` checks the realized measurements and
+`design_spectrum()` ranks feasible candidates by segment-samples.
+Neither uses observed amplitudes. `speckit.experimental.select_plan`
+can instead compare predicted errors at common physical frequencies
+using a separate pilot. It does not replace the default scheduler.
+
 `speckit/plan_risk.py` is a separate check. It predicts each bin's mean
 from the DFT of the analysis tap, at `order=-1` or `order=0`, and its
 variance from the overlap degrees of freedom of the raw window. The
@@ -501,8 +509,9 @@ spectra, DC, and Nyquist are outside that claim.
 - A debiased, multitaper, or robust level in place of the WOSA mean.
 - A leakage level from a line inside `compute_spectrum`.
 - A line test. No function computes Thomson's harmonic F statistic.
-- A covariance between frequency bins.
-- A stationarity test.
+- A general covariance matrix for colored data. `diagnose_plan(adjacent=True)`
+  gives neighboring PSD covariances for real Gaussian white noise only.
+- A stationarity test. The pilot's block variance ratio is descriptive.
 - A coherence interval. `coh_dev` remains the Bendat formula.
 - A confidence interval for `residual_spectrum`. The residual is a point
   estimate: at each frequency it is the Schur complement

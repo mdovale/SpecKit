@@ -21,6 +21,13 @@ and gets at least a minor version bump.
 
 ### Added
 
+- `SpectrumAnalyzer.diagnose_plan()` predicts bandwidth, white-noise
+  response, scatter, neighboring correlations and integer-delay gain.
+  `design_spectrum()` compares plans against stated limits without reading
+  the sample values. The estimator defaults and plan format are unchanged.
+- `speckit.experimental` provides a pilot model and a fixed-target window
+  comparison. The [design guide](docs/reference/measurement-design.md)
+  describes cases in which a pilot can give a worse recommendation.
 - `speckit.numba_status()` reports whether the Numba kernels run. It
   returns `NumbaStatus(enabled, reason)`. `reason` is `None` when the
   kernels run. Otherwise it holds the Numba import error, or says that
