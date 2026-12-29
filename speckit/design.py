@@ -97,6 +97,7 @@ _MAX_CANDIDATES = 48
 _MAX_JDES = 5000
 _MAX_KDES = 10000
 _MAX_RECORD = 10_000_000
+_MAX_OLAP = 0.99
 _EDGE_ATOL = 1e-12
 
 
@@ -306,6 +307,15 @@ def _validate_olap(olap: Any) -> str | float:
     return number
 
 
+def _reject_dense_overlap(olap: float) -> None:
+    if not 0.0 <= olap < _MAX_OLAP:
+        raise ValueError(
+            f"resolved overlap {olap:g} is too close to 1. "
+            "Start counts grow as 1/(1-olap), so the design search rejects "
+            f"overlap >= {_MAX_OLAP:g}."
+        )
+
+
 def _effective_controls(settings: Mapping[str, Any]) -> tuple[float, int]:
     """Return the ``bmin`` and ``Lmin`` the chosen scheduler actually uses."""
     if settings["scheduler"] == "lpsd":
@@ -340,6 +350,12 @@ def _validate_settings(
     parsed["order"] = int(order)
     parsed["win"] = _canonical_window(parsed["win"])
     parsed["olap"] = _validate_olap(parsed["olap"])
+    if parsed.get("force_target_nf"):
+        raise ValueError(
+            "force_target_nf is not allowed in design candidates; "
+            "the Jdes search can allocate repeated full-record plans."
+        )
+    parsed["force_target_nf"] = False
     if parsed["win"] == "kaiser":
         if parsed["psll"] is None:
             raise ValueError("PSLL must be specified for the Kaiser window.")
@@ -386,36 +402,56 @@ def _jdes_from_relative_spacing(N: int, relative_spacing: float) -> int:
     ratio = 0.5 * float(N)
     if ratio <= 1.0:
         return 1
-    value = math.log(ratio) / math.log(1.0 + float(relative_spacing))
+    denom = math.log1p(float(relative_spacing))
+    if denom <= 0.0:
+        return _MAX_JDES
+    value = math.log(ratio) / denom
+    if not math.isfinite(value):
+        return _MAX_JDES
     return min(_MAX_JDES, max(1, math.ceil(value)))
 
 
 def _kdes_from_relative_std(max_relative_psd_std: float) -> int:
-    nu = 2.0 / (float(max_relative_psd_std) ** 2)
-    return min(_MAX_KDES, max(1, math.ceil(nu)))
+    """Seed the raw count with the independent-average target ``1/eps**2``."""
+    eps = float(max_relative_psd_std)
+    if eps >= 1.0:
+        return 1
+    square = eps * eps
+    if square <= 0.0 or not math.isfinite(square):
+        return _MAX_KDES
+    count = 1.0 / square
+    if not math.isfinite(count):
+        return _MAX_KDES
+    return min(_MAX_KDES, max(1, math.ceil(count)))
 
 
-def _length_from_resolution(fs: float, resolution: float, N: int) -> int:
-    """Segment length for a target spacing, clipped to the record."""
+def _length_from_resolution(fs: float, resolution: float, N: int) -> int | None:
+    """Segment length for a target spacing, or None when ``L`` would exceed ``N``."""
+    if resolution <= 0.0:
+        return None
+    if resolution < float(fs) / float(N):
+        return None
     raw = float(fs) / float(resolution)
-    if not np.isfinite(raw) or raw > float(N):
-        return int(N)
+    if not math.isfinite(raw) or raw > float(N):
+        return None
     return min(int(N), max(1, math.ceil(raw)))
 
 
 def _lmin_from_delay(
     delay_samples: int, max_delay_attenuation: float | None, N: int
-) -> int:
+) -> int | None:
     if delay_samples <= 0:
         return 1
     if max_delay_attenuation is None or max_delay_attenuation <= 0.0:
         length = delay_samples + 1
     else:
-        length = max(
-            delay_samples + 1,
-            math.ceil(float(delay_samples) / float(max_delay_attenuation)),
-        )
-    return min(int(N), max(1, length))
+        ratio = float(delay_samples) / float(max_delay_attenuation)
+        if not math.isfinite(ratio) or ratio > float(N):
+            return None
+        length = max(delay_samples + 1, math.ceil(ratio))
+    if length > N:
+        return None
+    return max(1, length)
 
 
 def _bmin_for_low_edge(N: int, fs: float, fmin: float) -> float:
@@ -461,13 +497,17 @@ def _generated_candidates(
     )
     derived_lmin = 1
     if max_spacing is not None:
-        derived_lmin = max(derived_lmin, _length_from_resolution(fs, max_spacing, N))
+        spacing_lmin = _length_from_resolution(fs, max_spacing, N)
+        if spacing_lmin is not None:
+            derived_lmin = max(derived_lmin, spacing_lmin)
     if max_enbw is not None:
-        derived_lmin = max(derived_lmin, _length_from_resolution(fs, max_enbw, N))
+        enbw_lmin = _length_from_resolution(fs, max_enbw, N)
+        if enbw_lmin is not None:
+            derived_lmin = max(derived_lmin, enbw_lmin)
     if max_delay is not None:
-        derived_lmin = max(
-            derived_lmin, _lmin_from_delay(delay_samples, max_delay_attenuation, N)
-        )
+        delay_lmin = _lmin_from_delay(delay_samples, max_delay_attenuation, N)
+        if delay_lmin is not None:
+            derived_lmin = max(derived_lmin, delay_lmin)
     derived_bmin = _bmin_for_low_edge(N, fs, band[0])
 
     store: list[dict[str, Any]] = []
@@ -534,7 +574,9 @@ def _generated_candidates(
 
 def _dummy_analyzer(N: int, fs: float, settings: Mapping[str, Any]) -> SpectrumAnalyzer:
     kwargs = {key: settings[key] for key in _SETTING_KEYS if key in settings}
-    return SpectrumAnalyzer(np.zeros(int(N), dtype=np.float64), float(fs), **kwargs)
+    analyzer = SpectrumAnalyzer(np.zeros(int(N), dtype=np.float64), float(fs), **kwargs)
+    _reject_dense_overlap(analyzer.config["final_olap"])
+    return analyzer
 
 
 def _violation(
@@ -637,12 +679,15 @@ def _score_candidate(
             max_delay=max_delay,
             adjacent=max_adjacent_correlation is not None,
         )
-    except (TypeError, ValueError, RuntimeError) as exc:
+    except ValueError as exc:
+        text = str(exc)
+        if "No frequencies" not in text and "band" not in text.lower():
+            raise
         violations.append(
             _violation(
                 "missing_band",
                 (
-                    f"The plan has no usable rows in [{fmin:g}, {fmax:g}] Hz: {exc}. "
+                    f"The plan has no frequencies in [{fmin:g}, {fmax:g}] Hz. "
                     "A missing target is not a success."
                 ),
             )
@@ -830,6 +875,8 @@ def _spacing_std_conflict_note(
             "the finest Fourier spacing on this record."
         )
     length = _length_from_resolution(fs, max_spacing, N)
+    if length is None:
+        length = int(N)
     met_spacing = [
         candidate
         for candidate in candidates
@@ -1000,7 +1047,8 @@ def design_spectrum(
         If ``windows`` or a candidate is the wrong type.
     ValueError
         If ``N``, ``fs``, ``band``, a limit, a window, or a candidate
-        setting is invalid, including ``bmin <= 0`` and a boolean integer.
+        setting is invalid, including ``bmin <= 0``, a boolean integer,
+        ``force_target_nf``, or a resolved overlap ``>= 0.99``.
 
     Notes
     -----
@@ -1018,6 +1066,12 @@ def design_spectrum(
     those starts still reach the band, and one-at-a-time plus joint
     choices derived from the requirements. It does not form a cartesian
     product and it does not add a scheduler.
+
+    ``Jdes`` and ``Kdes`` seeds are heuristics and are capped. The
+    ``Kdes`` seed is ``1/eps**2`` effective counts. Spacing finer than
+    ``fs/N`` does not raise ``Lmin`` to ``N``. Resolved overlap, including
+    default Kaiser overlap, must stay below 0.99 so start vectors cannot
+    grow as ``1/(1-olap)``. ``N`` is capped at 10_000_000.
     """
     N = _as_positive_int("N", N, hi=_MAX_RECORD)
     fs = _as_finite("fs", fs)

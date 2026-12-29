@@ -407,3 +407,90 @@ def test_tied_sort_accepts_default_and_numeric_overlap():
     )
     assert len(result.candidates) == 2
     assert all(candidate.digest is not None for candidate in result.candidates)
+
+
+def test_tiny_seeds_do_not_divide_by_zero_or_overflow():
+    jdes = design_spectrum(
+        N=1024,
+        fs=256.0,
+        band=(32.0, 96.0),
+        relative_spacing=1.0e-20,
+        windows=("hann",),
+    )
+    assert all(1 <= candidate.settings["Jdes"] <= 5000 for candidate in jdes.candidates)
+
+    kdes = design_spectrum(
+        N=1024,
+        fs=256.0,
+        band=(32.0, 96.0),
+        max_relative_psd_std=1.0e-200,
+        windows=("hann",),
+    )
+    assert all(
+        1 <= candidate.settings["Kdes"] <= 10000 for candidate in kdes.candidates
+    )
+
+    spacing = design_spectrum(
+        N=1024,
+        fs=256.0,
+        band=(32.0, 96.0),
+        max_spacing=1.0e-320,
+        windows=("hann",),
+    )
+    assert all(candidate.settings["Lmin"] < 1024 for candidate in spacing.candidates)
+    assert spacing.recommended is None
+
+
+def test_kdes_seed_uses_one_over_eps_squared():
+    result = design_spectrum(
+        N=1024,
+        fs=256.0,
+        band=(32.0, 96.0),
+        max_relative_psd_std=0.25,
+        windows=("hann",),
+    )
+    assert any(candidate.settings["Kdes"] == 16 for candidate in result.candidates)
+    assert all(candidate.settings["Kdes"] != 32 for candidate in result.candidates)
+
+
+def test_dense_overlap_and_force_target_nf_are_rejected():
+    with pytest.raises(ValueError, match="overlap"):
+        design_spectrum(
+            N=256,
+            fs=64.0,
+            band=(8.0, 24.0),
+            candidates=[dict(_DEFAULT, olap=0.999)],
+        )
+    with pytest.raises(ValueError, match="overlap"):
+        design_spectrum(
+            N=256,
+            fs=64.0,
+            band=(8.0, 24.0),
+            candidates=[dict(_DEFAULT, psll=1000.0, olap="default")],
+        )
+    with pytest.raises(ValueError, match="force_target_nf"):
+        design_spectrum(
+            N=256,
+            fs=64.0,
+            band=(8.0, 24.0),
+            candidates=[dict(_DEFAULT, force_target_nf=True)],
+        )
+
+
+def test_empty_band_is_missing_band_and_unrelated_errors_propagate():
+    missing = design_spectrum(
+        N=_N,
+        fs=_FS,
+        band=(0.01, 0.02),
+        candidates=[dict(_DEFAULT, bmin=1.0)],
+    )
+    names = {item.name for item in missing.candidates[0].violations}
+    assert "missing_band" in names or "low_end_reach" in names
+
+    with pytest.raises(ValueError, match="scheduler"):
+        design_spectrum(
+            N=256,
+            fs=64.0,
+            band=(8.0, 24.0),
+            candidates=[dict(_DEFAULT, scheduler="not-a-scheduler")],
+        )
