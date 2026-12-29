@@ -40,10 +40,19 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.stats import chi2
 
 from speckit.analysis import SpectrumAnalyzer
 from speckit.core import _overlap_dof
-from speckit.diagnostics import PlanDiagnostics, diagnose_plan
+from speckit.diagnostics import (
+    PlanDiagnostics,
+    _exact_law_selected,
+    _imhof_quantile,
+    _row_plan_quantiles,
+    _weighted_chi2_cdf,
+    _weighted_chi2_quantile,
+    diagnose_plan,
+)
 from speckit.response import BinResponse
 
 _EPS = float(np.finfo(np.float64).eps)
@@ -213,6 +222,8 @@ def test_subset_band_filters_rows_and_work():
     )
     assert subset.delay_gain is None
     assert full.delay_gain is None
+    assert subset.window_half_width == full.window_half_width
+    np.testing.assert_array_equal(subset.below_half_width, full.below_half_width[mask])
     assert isinstance(subset, PlanDiagnostics)
     assert subset.nu.flags.writeable is False
 
@@ -300,3 +311,191 @@ def test_adjacent_covariance_matches_seeded_white_monte_carlo():
         stderr = float(products.std(ddof=1) / np.sqrt(n_trials))
         target = float(predicted[i]) * g0 * g0
         assert abs(sample_cov - target) <= n_se * stderr + 1e-15
+
+
+def _b_analyzer():
+    return SpectrumAnalyzer(np.zeros(4096), 200.0, scheduler="vectorized_ltf")
+
+
+def _b_row_args(analyzer, index):
+    plan = analyzer.spectral_plan()
+    length = int(plan.L[index])
+    window, _s1, _s2 = analyzer._window_powers(length)
+    return (
+        window,
+        float(plan.fs),
+        float(plan.f[index]),
+        int(plan.order),
+        np.asarray(plan.D[index], dtype=np.int64),
+    )
+
+
+def test_b_plan_rows_match_handoff_gain_and_moment_dof():
+    analyzer = _b_analyzer()
+    plan = analyzer.spectral_plan()
+    expected = {
+        0: (1, 2.0, 1.50, 0.76124219),
+        144: (128, 229.97, 181.40, 1.0),
+        145: (130, 233.55, 120.93, 1.0),
+        12: (9, 16.04, 16.04, 1.0),
+        64: (49, 88.50, 88.50, 1.0),
+        128: (100, 179.75, 179.75, 1.0),
+    }
+    for index, (k_seg, nu, nu_star, gain) in expected.items():
+        window, fs, freq, order, starts = _b_row_args(analyzer, index)
+        law = _row_plan_quantiles(window, fs, freq, order, starts, 0.95)
+        assert int(plan.K[index]) == k_seg
+        assert law.g == pytest.approx(gain, rel=1e-6, abs=5e-5)
+        assert law.nu_star == pytest.approx(nu_star, rel=5e-4, abs=0.01)
+        report = diagnose_plan(analyzer)
+        assert report.nu[index] == pytest.approx(nu, rel=5e-4, abs=0.01)
+        moment_nu = 2.0 / float(report.relative_psd_std[index]) ** 2
+        assert law.nu_star == pytest.approx(moment_nu, rel=1e-12)
+
+
+def test_exact_law_is_selected_on_short_and_edge_rows():
+    analyzer = _b_analyzer()
+    plan = analyzer.spectral_plan()
+    auto = {}
+    for index in (0, 12, 64, 128, 144, 145):
+        window, fs, freq, order, starts = _b_row_args(analyzer, index)
+        auto[index] = _row_plan_quantiles(window, fs, freq, order, starts, 0.95)
+        forced_nu = _row_plan_quantiles(
+            window, fs, freq, order, starts, 0.95, exact=False
+        )
+        forced_exact = _row_plan_quantiles(
+            window, fs, freq, order, starts, 0.95, exact=True
+        )
+        assert forced_nu.exact is False
+        assert forced_exact.exact is True
+        assert auto[index].g == pytest.approx(forced_exact.g, rel=1e-14)
+        assert auto[index].nu_star == pytest.approx(forced_exact.nu_star, rel=1e-12)
+    assert auto[0].exact is True
+    assert auto[144].exact is True
+    assert auto[145].exact is True
+    assert auto[12].exact is False
+    assert auto[64].exact is False
+    assert auto[128].exact is False
+    assert _exact_law_selected(1, 2.0, 1.50) is True
+    assert _exact_law_selected(49, 88.50, 88.50) is False
+    assert _exact_law_selected(130, 233.55, 120.93) is True
+    assert _exact_law_selected(300, 600.0, 100.0) is False
+    # The first B row, at 0.048828 Hz, needs the exact lower quantile.
+    window, fs, freq, order, starts = _b_row_args(analyzer, 0)
+    exact = _row_plan_quantiles(window, fs, freq, order, starts, 0.95, exact=True)
+    moment = _row_plan_quantiles(window, fs, freq, order, starts, 0.95, exact=False)
+    assert exact.q_low > 2.0 * moment.q_low
+    assert auto[0].q_low == pytest.approx(exact.q_low, rel=1e-12)
+    window64, fs64, freq64, order64, starts64 = _b_row_args(analyzer, 64)
+    moment64 = _row_plan_quantiles(
+        window64, fs64, freq64, order64, starts64, 0.95, exact=False
+    )
+    assert auto[64].q_low == pytest.approx(moment64.q_low, rel=1e-14)
+    assert auto[64].q_high == pytest.approx(moment64.q_high, rel=1e-14)
+    assert int(plan.K[0]) == 1
+
+
+def _independent_rank2_cdf(x, lam, n_panel=20000):
+    """Composite Simpson angular integral, independent of the Gauss path."""
+    if x <= 0.0:
+        return 0.0
+    theta = np.linspace(0.0, 0.5 * np.pi, n_panel + 1)
+    weight = lam[0] * np.cos(theta) ** 2 + lam[1] * np.sin(theta) ** 2
+    integrand = 1.0 - np.exp(-0.5 * float(x) / weight)
+    step = theta[1] - theta[0]
+    integral = (step / 3.0) * (
+        integrand[0]
+        + integrand[-1]
+        + 4.0 * np.sum(integrand[1:-1:2])
+        + 2.0 * np.sum(integrand[2:-1:2])
+    )
+    return float((2.0 / np.pi) * integral)
+
+
+def test_rank1_quantile_matches_chi_square():
+    weights = np.array([1.7])
+    for probability in (0.025, 0.5, 0.975):
+        measured = _weighted_chi2_quantile(probability, weights)
+        expected = 1.7 * float(chi2.ppf(probability, 1))
+        assert measured == pytest.approx(expected, rel=1e-14)
+        cdf = _weighted_chi2_cdf(expected, weights)
+        assert cdf == pytest.approx(probability, rel=0.0, abs=1e-14)
+
+
+def test_rank2_matches_independent_angular_integral():
+    cases = (
+        np.array([0.5, 0.5]),
+        np.array([0.5, 0.5000001]),
+        np.array([1.0e-4, 1.0]),
+        np.array([0.16019441, 0.60104778]),
+        np.array([1.0e-8, 2.0]),
+    )
+    for weights in cases:
+        for probability in (0.025, 0.5, 0.975):
+            quantile = _weighted_chi2_quantile(probability, weights)
+            independent = _independent_rank2_cdf(quantile, weights)
+            assert independent == pytest.approx(probability, rel=0.0, abs=2e-8)
+            production = _weighted_chi2_cdf(quantile, weights)
+            assert production == pytest.approx(independent, rel=0.0, abs=2e-10)
+        if weights[0] == weights[1]:
+            for probability in (0.025, 0.975):
+                expected = float(weights[0] * chi2.ppf(probability, 2))
+                measured = _weighted_chi2_quantile(probability, weights)
+                assert measured == pytest.approx(expected, rel=1e-12)
+
+
+def test_imhof_quantile_matches_chi_square_for_equal_weights():
+    weights = np.full(10, 0.1)
+    for probability in (0.025, 0.5, 0.975):
+        measured = _imhof_quantile(probability, weights)
+        expected = 0.1 * float(chi2.ppf(probability, 10))
+        assert measured == pytest.approx(expected, rel=1e-8)
+
+
+def test_unequal_rank3_imhof_cdf_converges():
+    weights = np.array([0.2, 0.3, 0.5])
+    quantile = _weighted_chi2_quantile(0.975, weights)
+    cdf = _weighted_chi2_cdf(quantile, weights)
+    assert cdf == pytest.approx(0.975, rel=0.0, abs=1e-8)
+
+
+def test_kaiser_half_width_flags_the_handoff_rows():
+    analyzer = _b_analyzer()
+    report = diagnose_plan(analyzer)
+    assert report.window_half_width == pytest.approx(8.147489, abs=5e-6)
+    assert report.below_half_width is not None
+    assert int(np.sum(report.below_half_width)) == 14
+    assert report.below_half_width.shape == (report.plan.f.size,)
+    flagged = np.flatnonzero(report.below_half_width)
+    assert float(report.plan.f[flagged[-1]]) == pytest.approx(1.178078, abs=5e-6)
+    assert float(report.plan.f[flagged[-1] + 1]) == pytest.approx(1.324383, abs=5e-6)
+    np.testing.assert_array_equal(
+        report.below_half_width, report.plan.b < report.window_half_width
+    )
+    hann = diagnose_plan(
+        SpectrumAnalyzer(np.zeros(512), 256.0, win="hann", olap=0.5, Jdes=16, Kdes=8)
+    )
+    assert hann.window_half_width == pytest.approx(2.0)
+    custom = diagnose_plan(
+        SpectrumAnalyzer(
+            np.zeros(512),
+            256.0,
+            win=lambda length: np.ones(length),
+            olap=0.5,
+            Jdes=16,
+            Kdes=8,
+        )
+    )
+    assert custom.window_half_width is None
+    assert custom.below_half_width is None
+
+
+def test_row_plan_quantiles_reject_invalid_inputs():
+    analyzer = _b_analyzer()
+    window, fs, freq, order, starts = _b_row_args(analyzer, 64)
+    with pytest.raises(ValueError, match="conf"):
+        _row_plan_quantiles(window, fs, freq, order, starts, 0.0)
+    with pytest.raises(TypeError, match="exact"):
+        _row_plan_quantiles(window, fs, freq, order, starts, 0.95, exact=1)
+    with pytest.raises(ValueError, match="starts"):
+        _row_plan_quantiles(window, fs, freq, order, starts[:0], 0.95)
