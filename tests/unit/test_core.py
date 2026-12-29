@@ -159,3 +159,33 @@ def test_numba_lag_walk_matches_numpy_body(monkeypatch):
     monkeypatch.setattr(core, "_NUMBA_ENABLED", False)
     without = [_overlap_dof(w, s) for w, s in cases]
     assert with_numba == pytest.approx(without, rel=1e-14, abs=0.0)
+
+
+@pytest.mark.parametrize(
+    "omega",
+    [0.05, 0.4, 1.2, np.pi - 0.08, np.pi - 0.01],
+)
+def test_reinsch_matches_direct_sum_on_both_branches(omega):
+    """Both Reinsch branches recover the direct DFT after the Goertzel phase.
+
+    ``omega = 0.05`` and ``0.4`` have ``cos(omega) > 0``. The last three
+    values have ``cos(omega) <= 0``, and the last two sit within two bins
+    of Nyquist for this length.
+    """
+    rng = np.random.default_rng(11)
+    y = rng.standard_normal(256)
+    cosw = float(np.cos(omega))
+    sinw = float(np.sin(omega))
+    real, imag = core._goertzel_real_imag(
+        np.ascontiguousarray(y, dtype=np.float64), cosw, sinw, 2.0 * cosw
+    )
+    phase = np.exp(-1j * omega * (y.size - 1))
+    got = complex(real, imag) * phase
+    tone = np.exp(-1j * omega * np.arange(y.size, dtype=np.float64))
+    ref = np.dot(y, tone)
+    atol = 8.0 * y.size * np.finfo(np.float64).eps * float(np.sum(np.abs(y)))
+    assert abs(got - ref) <= atol
+    if omega < 0.5 * np.pi:
+        assert cosw > 0.0
+    else:
+        assert cosw <= 0.0

@@ -65,7 +65,9 @@ import error, or a sentence saying Numba was switched off in this process.
   threads. Results are written by bin index.
 - **Per-bin loop.** Every other window, and the NumPy path, loops over the
   bins in Python. Each bin builds its window with `_window_powers` and calls
-  `_bin_stats`. The six Numba kernels use `prange` over segments.
+  `_bin_stats`. The six compiled kernels call the same Reinsch helpers as
+  the plan-wide kernel: eight segments at a time for an auto-spectrum, or
+  four segments of each channel for a cross-spectrum.
 
 `_bin_stats` is the per-bin dispatcher. It reads `_NUMBA_ENABLED` on every
 call, so assigning `speckit.core._NUMBA_ENABLED = False` selects the `_np`
@@ -83,10 +85,12 @@ The plan-wide kernel reproduces the per-bin bytes in three ways:
 - `S1` and `S2` are `np.sum(w)` and `np.sum(w * w)`. `_window_sums` adds in
   NumPy's pairwise order: blocks of at most 128 samples, eight running sums
   per block, and splits at `n // 2` rounded down to a multiple of 8.
-- The Goertzel helpers keep `fastmath=True` and the per-bin kernels'
-  expressions. Each helper forms `|X|²` and `X * conj(Y)` right after its
-  recurrence. Forming them from stored `re` and `im` lets LLVM fuse a
-  different multiply-add and changes the last bit.
+- The Goertzel helpers keep `fastmath=True` and the same Reinsch
+  expressions as the per-bin compiled path. Each helper forms `|X|²` and
+  `X * conj(Y)` right after its recurrence. Forming them from stored `re`
+  and `im` lets LLVM fuse a different multiply-add and changes the last
+  bit. The low-frequency and high-frequency branches live in separate
+  helpers so the sample loop does not carry both recurrences.
 
 The window, sum, and `nu` helpers are compiled with `fastmath=False`. On Numba
 0.68.1 a helper with no `fastmath` argument takes the setting of whichever
@@ -101,23 +105,42 @@ number of bins.
 
 ## Algorithm
 
-The Goertzel recurrence on the windowed residual `v`, with `coeff = 2 cos ω`,
-is
+The compiled kernels evaluate the unnormalized DFT with kernel
+`exp(-i ω n)` by Reinsch's form of the Goertzel recurrence. The classical
+state `s` is the same sequence, but the recurrence stores an increment or a
+sum so that a frequency near 0 or near Nyquist does not subtract two nearly
+equal terms. Both states start at 0: `s_prev = 0`, `d_prev = 0`.
+
+When `cos ω > 0`,
 
 ```
-s0 = v[n] + coeff * s1 - s2
-s2 = s1
-s1 = s0
+d = v[n] - 4 sin²(ω/2) * s_prev + d_prev
+s = s_prev + d
 ```
 
-and the bin is
+and after the last sample
 
 ```
-re = s1 - s2 * cos ω
-im = s2 * sin ω
+re = d_last + 2 sin²(ω/2) * s_penultimate
+im = sin(ω) * s_penultimate
 ```
 
-That is the unnormalized DFT with kernel `exp(-i ω n)`. For two channels the
+When `cos ω <= 0`,
+
+```
+d = v[n] + 4 cos²(ω/2) * s_prev - d_prev
+s = d - s_prev
+```
+
+and
+
+```
+re = d_last - 2 cos²(ω/2) * s_penultimate
+im = sin(ω) * s_penultimate
+```
+
+That pair is the classical Goertzel bin, including the common phase
+`exp(i ω (L-1))`. For two channels the
 cross-spectrum sample is
 
 ```
@@ -198,6 +221,8 @@ lock hash. One thread and the full pool must give the same bytes. On the
 default plan at `N = 100 000`, `nu` must match `_overlap_dof` to `1e-14`
 relative.
 
+`tests/unit/test_direct_dft.py` compares both compiled branches with an
+independent direct sum, including tones within two bins of Nyquist.
 `tests/unit/test_core.py` locks `_overlap_dof`. Non-overlapping starts give
 `2 K`, and `K` identical starts give 2. The periodic Hann at 50% overlap
 matches Percival and Walden's `nu ≈ 36 K / 19` at `rtol=1e-4`; the

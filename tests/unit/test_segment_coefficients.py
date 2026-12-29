@@ -61,12 +61,24 @@ def test_both_families_match_the_oracle_and_the_summary():
     """One auto bin and one cross bin. The coefficient allowance is the
     oracle bound 8 * L * eps * sum(|y_windowed|).
     """
+    length = 64
+    omega = 2.0 * np.pi * 4.5 / length
+    _check_one_bin(omega)
+
+
+def test_near_nyquist_coefficients_match_the_oracle():
+    """The high-frequency Reinsch branch, within two bins of Nyquist."""
+    length = 64
+    omega = 2.0 * np.pi * (length / 2 - 1.2) / length
+    _check_one_bin(omega)
+
+
+def _check_one_bin(omega):
     oracle = _oracle()
     length = 64
     hop = length // 2
     n = length + hop
     window = np.hanning(length)
-    omega = 2.0 * np.pi * 4.5 / length
     starts = np.array([0, hop], dtype=np.int64)
     rng = np.random.default_rng(20261025)
     x1 = rng.standard_normal(n)

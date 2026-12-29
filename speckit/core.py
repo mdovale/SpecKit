@@ -45,6 +45,9 @@ Design notes:
 - Both families use the DFT kernel exp(-i omega n). The Goertzel output carries
   an extra common phase exp(i omega (L-1)) per segment, which cancels in |X|^2
   and X * conj(Y), so the two families return the same statistics.
+- Every Goertzel kernel uses Reinsch's recurrence. The low-frequency branch
+  runs when cos(omega) > 0; the high-frequency branch runs otherwise. The
+  NumPy fallbacks keep the direct sum.
 - `_bin_stats` is the single dispatcher; it reads `_NUMBA_ENABLED` at call time.
 - Returns follow the sufficient-statistics 5-tuple
   (MXX, MYY, mu_r, mu_i, M2), where M2 is the mean squared distance of XY
@@ -57,44 +60,45 @@ __all__ = [
     "_NUMBA_ENABLED",
     "BinStats",
     "NumbaStatus",
-    "numba_status",
-    "_build_Q",
-    # helpers
-    "_goertzel_real_imag",
-    "_reduce_stats",
-    # jitted helpers
-    "_reduce_stats_nb",
     "_apply_detrend0_inplace_nb_mean",
     "_apply_detrend0_inplace_nb_val",
     "_apply_poly_detrend_inplace_nb_alpha",
     "_apply_poly_detrend_inplace_nb_rowdot",
-    # jitted kernels
-    "_stats_win_only_auto",
-    "_stats_win_only_csd",
-    "_stats_detrend0_auto",
-    "_stats_detrend0_csd",
-    "_stats_poly_auto",
-    "_stats_poly_csd",
-    # numpy fallbacks
-    "_stats_win_only_auto_np",
-    "_stats_win_only_csd_np",
-    "_stats_detrend0_auto_np",
-    "_stats_detrend0_csd_np",
-    "_stats_poly_auto_np",
-    "_stats_poly_csd_np",
     # dispatch and segment-layout statistics
     "_bin_stats",
-    "segment_coefficients",
-    "_overlap_dof",
-    "_overlap_dof_nb",
+    "_build_Q",
+    # helpers
+    "_goertzel_real_imag",
     # plan-wide Kaiser kernel
     "_kaiser_fill",
-    "_window_sums",
-    "_plan_stats_kaiser_nb",
-    "_plan_kernel_enabled",
+    "_overlap_dof",
+    "_overlap_dof_nb",
     "_plan_kaiser_stats",
+    "_plan_kernel_enabled",
+    "_plan_stats_kaiser_nb",
+    "_reduce_stats",
+    # jitted helpers
+    "_reduce_stats_nb",
+    "_stats_detrend0_auto",
+    "_stats_detrend0_auto_np",
+    "_stats_detrend0_csd",
+    "_stats_detrend0_csd_np",
+    "_stats_poly_auto",
+    "_stats_poly_auto_np",
+    "_stats_poly_csd",
+    "_stats_poly_csd_np",
+    # jitted kernels
+    "_stats_win_only_auto",
+    # numpy fallbacks
+    "_stats_win_only_auto_np",
+    "_stats_win_only_csd",
+    "_stats_win_only_csd_np",
+    "_window_sums",
+    "numba_status",
+    "segment_coefficients",
 ]
 
+import logging
 import math
 from typing import Any, Callable, NamedTuple
 
@@ -112,11 +116,15 @@ except ImportError:  # pragma: no cover - NumPy < 2
 # Optional Numba integration ---------------------------------------------------
 
 try:
-    from numba import njit as _njit, prange as _prange
+    from numba import njit as _njit
+    from numba import prange as _prange
 
     _NUMBA_ENABLED = True
     _NUMBA_ERROR: str | None = None
 except Exception as error:  # pragma: no cover
+    logging.getLogger(__name__).debug(
+        "Numba import failed; using the NumPy direct sum.", exc_info=True
+    )
     _NUMBA_ENABLED = False
     _NUMBA_ERROR = f"{type(error).__name__}: {error}"
 
@@ -244,7 +252,45 @@ def _build_Q(L: int, order: int) -> np.ndarray:
     return np.ascontiguousarray(Q, dtype=np.float64)
 
 
-# Reference Goertzel (optional helper; not used in hot JIT code) ---------------
+# Reinsch form of the Goertzel recurrence ------------------------------------
+#
+# s_prev = d_prev = 0. When cos(omega) > 0 the state is the increment
+# d = s - s_prev; otherwise it is the sum d = s + s_prev. Both branches
+# return the same (re, im) as the classical recurrence, including the
+# common phase exp(i omega (L-1)). Half-angle squares stay accurate when
+# omega is near 0 or near pi, where 2 cos(omega) is near +/- 2.
+
+
+@_njit(cache=True, fastmath=True)
+def _reinsch_terms(omega: float, cosw: float) -> tuple[bool, float, float]:
+    """Return the Reinsch branch flag and the two half-angle coefficients.
+
+    Parameters
+    ----------
+    omega : float
+        Digital radian frequency.
+    cosw : float
+        ``cos(omega)``. The low-frequency branch is ``cosw > 0``.
+
+    Returns
+    -------
+    low : bool
+        True for the ``cos(omega) > 0`` branch.
+    rec : float
+        ``4 sin(omega/2)**2`` on the low branch, otherwise
+        ``4 cos(omega/2)**2``.
+    out : float
+        ``2 sin(omega/2)**2`` on the low branch, otherwise
+        ``2 cos(omega/2)**2``.
+    """
+    half = 0.5 * omega
+    if cosw > 0.0:
+        sq = np.sin(half)
+        sq = sq * sq
+        return True, 4.0 * sq, 2.0 * sq
+    sq = np.cos(half)
+    sq = sq * sq
+    return False, 4.0 * sq, 2.0 * sq
 
 
 @_njit(cache=True, fastmath=True)
@@ -252,7 +298,11 @@ def _goertzel_real_imag(
     y: np.ndarray, cosw: float, sinw: float, coeff: float
 ) -> tuple[float, float]:
     """
-    Goertzel recurrence for a single DFT bin on an in-memory segment y.
+    Reinsch form of the Goertzel recurrence for one DFT bin on a segment y.
+
+    The returned pair is the classical Goertzel bin, including the common
+    phase ``exp(i omega (L-1))``. ``coeff`` is unused; callers still pass
+    ``2 cos(omega)``.
 
     Parameters
     ----------
@@ -263,22 +313,30 @@ def _goertzel_real_imag(
     sinw : float
         sin(omega).
     coeff : float
-        2*cos(omega).
+        2*cos(omega). Kept for the existing call signature.
 
     Returns
     -------
     r, i : float
         Real and imaginary parts of the bin value.
     """
-    s0 = 0.0
-    s1 = 0.0
-    s2 = 0.0
-    for n in range(y.shape[0]):
-        s0 = y[n] + coeff * s1 - s2
-        s2 = s1
-        s1 = s0
-    r = s1 - s2 * cosw
-    i = s2 * sinw
+    omega = math.atan2(sinw, cosw)
+    low, rec, out = _reinsch_terms(omega, cosw)
+    s_prev = 0.0
+    d_prev = 0.0
+    if low:
+        for n in range(y.shape[0]):
+            d_prev = y[n] - rec * s_prev + d_prev
+            s_prev = s_prev + d_prev
+        s_penultimate = s_prev - d_prev
+        r = d_prev + out * s_penultimate
+    else:
+        for n in range(y.shape[0]):
+            d_prev = y[n] + rec * s_prev - d_prev
+            s_prev = d_prev - s_prev
+        s_penultimate = d_prev - s_prev
+        r = d_prev - out * s_penultimate
+    i = sinw * s_penultimate
     return r, i
 
 
@@ -461,9 +519,12 @@ def _apply_poly_detrend_inplace_nb_rowdot(
 
 
 # JIT kernels (streaming window/detrend; X * conj(Y), conjugate of SciPy's product)
+#
+# Each kernel fills the per-segment powers with the same Reinsch helpers the
+# plan-wide Kaiser kernel calls, then reduces. Sharing those helpers keeps the
+# last bit of MXX, MYY, mu_r, mu_i, and M2 equal on both compiled paths.
 
 
-@_njit(parallel=True, fastmath=True, cache=True)
 def _stats_win_only_auto(
     x: np.ndarray,
     starts: np.ndarray,
@@ -498,38 +559,12 @@ def _stats_win_only_auto(
     ``_stats_win_only_auto_np`` computes the same statistic.
     """
     K = starts.shape[0]
-    cosw = np.cos(omega)
-    sinw = np.sin(omega)
-    coeff = 2.0 * cosw
-
-    # Per-segment arrays kept (fast & simple); can switch to online if desired.
     xx = np.empty(K, np.float64)
-    yy = np.empty(K, np.float64)
-    xyr = np.empty(K, np.float64)
-    xyi = np.empty(K, np.float64)
-
-    for j in _prange(K):
-        s = int(starts[j])
-        s0 = 0.0
-        s1 = 0.0
-        s2 = 0.0
-        for n in range(L):
-            v = x[s + n] * w[n]
-            s0 = v + coeff * s1 - s2
-            s2 = s1
-            s1 = s0
-        r = s1 - s2 * cosw
-        i = s2 * sinw
-        p = r * r + i * i
-        xx[j] = p
-        yy[j] = p
-        xyr[j] = p
-        xyi[j] = 0.0
-
-    return _reduce_stats_nb(xx, yy, xyr, xyi)
+    _goertzel_auto_bin(x, starts, L, w, omega, -1, np.empty((L, 0), np.float64), xx)
+    zeros = np.zeros(K, np.float64)
+    return _reduce_stats_nb(xx, xx, xx, zeros)
 
 
-@_njit(parallel=True, fastmath=True, cache=True)
 def _stats_win_only_csd(
     x1: np.ndarray,
     x2: np.ndarray,
@@ -563,51 +598,16 @@ def _stats_win_only_csd(
         imaginary parts of ``X * conj(Y)``.
     """
     K = starts.shape[0]
-    cosw = np.cos(omega)
-    sinw = np.sin(omega)
-    coeff = 2.0 * cosw
-
     xx = np.empty(K, np.float64)
     yy = np.empty(K, np.float64)
     xyr = np.empty(K, np.float64)
     xyi = np.empty(K, np.float64)
-
-    for j in _prange(K):
-        s = int(starts[j])
-
-        # X
-        s0 = 0.0
-        s1 = 0.0
-        s2 = 0.0
-        for n in range(L):
-            v = x1[s + n] * w[n]
-            s0 = v + coeff * s1 - s2
-            s2 = s1
-            s1 = s0
-        r1 = s1 - s2 * cosw
-        i1 = s2 * sinw
-
-        # Y
-        s0 = 0.0
-        s1 = 0.0
-        s2 = 0.0
-        for n in range(L):
-            v = x2[s + n] * w[n]
-            s0 = v + coeff * s1 - s2
-            s2 = s1
-            s1 = s0
-        r2 = s1 - s2 * cosw
-        i2 = s2 * sinw
-
-        xx[j] = r1 * r1 + i1 * i1
-        yy[j] = r2 * r2 + i2 * i2
-        xyr[j] = r1 * r2 + i1 * i2  # Re{X * conj(Y)}
-        xyi[j] = i1 * r2 - r1 * i2  # Im{X * conj(Y)}
-
+    _goertzel_csd_bin(
+        x1, x2, starts, L, w, omega, -1, np.empty((L, 0), np.float64), xx, yy, xyr, xyi
+    )
     return _reduce_stats_nb(xx, yy, xyr, xyi)
 
 
-@_njit(parallel=True, fastmath=True, cache=True)
 def _stats_detrend0_auto(
     x: np.ndarray,
     starts: np.ndarray,
@@ -639,43 +639,12 @@ def _stats_detrend0_auto(
         Sufficient statistics after subtracting each segment mean.
     """
     K = starts.shape[0]
-    cosw = np.cos(omega)
-    sinw = np.sin(omega)
-    coeff = 2.0 * cosw
-
     xx = np.empty(K, np.float64)
-    yy = np.empty(K, np.float64)
-    xyr = np.empty(K, np.float64)
-    xyi = np.empty(K, np.float64)
-
-    for j in _prange(K):
-        s = int(starts[j])
-
-        # mean of segment
-        m = _apply_detrend0_inplace_nb_mean(x, s, L)
-
-        # Goertzel on (x - m) * w
-        s0 = 0.0
-        s1 = 0.0
-        s2 = 0.0
-        for n in range(L):
-            v = _apply_detrend0_inplace_nb_val(x[s + n], m) * w[n]
-            s0 = v + coeff * s1 - s2
-            s2 = s1
-            s1 = s0
-        r = s1 - s2 * cosw
-        i = s2 * sinw
-
-        p = r * r + i * i
-        xx[j] = p
-        yy[j] = p
-        xyr[j] = p
-        xyi[j] = 0.0
-
-    return _reduce_stats_nb(xx, yy, xyr, xyi)
+    _goertzel_auto_bin(x, starts, L, w, omega, 0, np.empty((L, 0), np.float64), xx)
+    zeros = np.zeros(K, np.float64)
+    return _reduce_stats_nb(xx, xx, xx, zeros)
 
 
-@_njit(parallel=True, fastmath=True, cache=True)
 def _stats_detrend0_csd(
     x1: np.ndarray,
     x2: np.ndarray,
@@ -708,55 +677,16 @@ def _stats_detrend0_csd(
         Sufficient statistics after subtracting each channel's segment mean.
     """
     K = starts.shape[0]
-    cosw = np.cos(omega)
-    sinw = np.sin(omega)
-    coeff = 2.0 * cosw
-
     xx = np.empty(K, np.float64)
     yy = np.empty(K, np.float64)
     xyr = np.empty(K, np.float64)
     xyi = np.empty(K, np.float64)
-
-    for j in _prange(K):
-        s = int(starts[j])
-
-        # means
-        m1 = _apply_detrend0_inplace_nb_mean(x1, s, L)
-        m2 = _apply_detrend0_inplace_nb_mean(x2, s, L)
-
-        # X
-        s0 = 0.0
-        s1 = 0.0
-        s2 = 0.0
-        for n in range(L):
-            v = _apply_detrend0_inplace_nb_val(x1[s + n], m1) * w[n]
-            s0 = v + coeff * s1 - s2
-            s2 = s1
-            s1 = s0
-        r1 = s1 - s2 * cosw
-        i1 = s2 * sinw
-
-        # Y
-        s0 = 0.0
-        s1 = 0.0
-        s2 = 0.0
-        for n in range(L):
-            v = _apply_detrend0_inplace_nb_val(x2[s + n], m2) * w[n]
-            s0 = v + coeff * s1 - s2
-            s2 = s1
-            s1 = s0
-        r2 = s1 - s2 * cosw
-        i2 = s2 * sinw
-
-        xx[j] = r1 * r1 + i1 * i1
-        yy[j] = r2 * r2 + i2 * i2
-        xyr[j] = r1 * r2 + i1 * i2
-        xyi[j] = i1 * r2 - r1 * i2
-
+    _goertzel_csd_bin(
+        x1, x2, starts, L, w, omega, 0, np.empty((L, 0), np.float64), xx, yy, xyr, xyi
+    )
     return _reduce_stats_nb(xx, yy, xyr, xyi)
 
 
-@_njit(parallel=True, fastmath=True, cache=True)
 def _stats_poly_auto(
     x: np.ndarray,
     starts: np.ndarray,
@@ -792,44 +722,13 @@ def _stats_poly_auto(
         Sufficient statistics after removing the polynomial trend.
     """
     K = starts.shape[0]
-    cosw = np.cos(omega)
-    sinw = np.sin(omega)
-    coeff = 2.0 * cosw
-
     xx = np.empty(K, np.float64)
-    yy = np.empty(K, np.float64)
-    xyr = np.empty(K, np.float64)
-    xyi = np.empty(K, np.float64)
-
-    for j in _prange(K):
-        s = int(starts[j])
-
-        # alpha = Q.T @ x_seg  (tiny vector)
-        alpha = _apply_poly_detrend_inplace_nb_alpha(x, Q, s, L)
-
-        # Goertzel on (x - Q[:, :] @ alpha) * w, streamed
-        s0 = 0.0
-        s1 = 0.0
-        s2 = 0.0
-        for n in range(L):
-            qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, alpha)
-            v = (x[s + n] - qdot) * w[n]
-            s0 = v + coeff * s1 - s2
-            s2 = s1
-            s1 = s0
-        r = s1 - s2 * cosw
-        i = s2 * sinw
-
-        p = r * r + i * i
-        xx[j] = p
-        yy[j] = p
-        xyr[j] = p
-        xyi[j] = 0.0
-
-    return _reduce_stats_nb(xx, yy, xyr, xyi)
+    order = Q.shape[1] - 1
+    _goertzel_auto_bin(x, starts, L, w, omega, order, Q, xx)
+    zeros = np.zeros(K, np.float64)
+    return _reduce_stats_nb(xx, xx, xx, zeros)
 
 
-@_njit(parallel=True, fastmath=True, cache=True)
 def _stats_poly_csd(
     x1: np.ndarray,
     x2: np.ndarray,
@@ -865,52 +764,12 @@ def _stats_poly_csd(
         Sufficient statistics after removing the polynomial trend.
     """
     K = starts.shape[0]
-    cosw = np.cos(omega)
-    sinw = np.sin(omega)
-    coeff = 2.0 * cosw
-
     xx = np.empty(K, np.float64)
     yy = np.empty(K, np.float64)
     xyr = np.empty(K, np.float64)
     xyi = np.empty(K, np.float64)
-
-    for j in _prange(K):
-        s = int(starts[j])
-
-        alpha1 = _apply_poly_detrend_inplace_nb_alpha(x1, Q, s, L)
-        alpha2 = _apply_poly_detrend_inplace_nb_alpha(x2, Q, s, L)
-
-        # X
-        s0 = 0.0
-        s1 = 0.0
-        s2 = 0.0
-        for n in range(L):
-            qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, alpha1)
-            v = (x1[s + n] - qdot) * w[n]
-            s0 = v + coeff * s1 - s2
-            s2 = s1
-            s1 = s0
-        r1 = s1 - s2 * cosw
-        i1 = s2 * sinw
-
-        # Y
-        s0 = 0.0
-        s1 = 0.0
-        s2 = 0.0
-        for n in range(L):
-            qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, alpha2)
-            v = (x2[s + n] - qdot) * w[n]
-            s0 = v + coeff * s1 - s2
-            s2 = s1
-            s1 = s0
-        r2 = s1 - s2 * cosw
-        i2 = s2 * sinw
-
-        xx[j] = r1 * r1 + i1 * i1
-        yy[j] = r2 * r2 + i2 * i2
-        xyr[j] = r1 * r2 + i1 * i2
-        xyi[j] = i1 * r2 - r1 * i2
-
+    order = Q.shape[1] - 1
+    _goertzel_csd_bin(x1, x2, starts, L, w, omega, order, Q, xx, yy, xyr, xyi)
     return _reduce_stats_nb(xx, yy, xyr, xyi)
 
 
@@ -1014,7 +873,7 @@ def _stats_win_only_auto_np(
     ValueError
         If a segment start overruns the series.
     """
-    K = int(len(starts))
+    K = len(starts)
     if K == 0:
         return 0.0, 0.0, 0.0, 0.0, 0.0
 
@@ -1082,7 +941,7 @@ def _stats_win_only_csd_np(
     ValueError
         If a segment start overruns either series.
     """
-    K = int(len(starts))
+    K = len(starts)
     if K == 0:
         return 0.0, 0.0, 0.0, 0.0, 0.0
 
@@ -1161,7 +1020,7 @@ def _stats_detrend0_auto_np(
     ValueError
         If a segment start overruns the series.
     """
-    K = int(len(starts))
+    K = len(starts)
     if K == 0:
         return 0.0, 0.0, 0.0, 0.0, 0.0
 
@@ -1229,7 +1088,7 @@ def _stats_detrend0_csd_np(
     ValueError
         If a segment start overruns either series.
     """
-    K = int(len(starts))
+    K = len(starts)
     if K == 0:
         return 0.0, 0.0, 0.0, 0.0, 0.0
 
@@ -1314,7 +1173,7 @@ def _stats_poly_auto_np(
         If ``Q`` does not have ``L`` rows, or a segment start overruns
         the series.
     """
-    K = int(len(starts))
+    K = len(starts)
     if K == 0:
         return 0.0, 0.0, 0.0, 0.0, 0.0
 
@@ -1389,7 +1248,7 @@ def _stats_poly_csd_np(
         If ``Q`` does not have ``L`` rows, or a segment start overruns
         either series.
     """
-    K = int(len(starts))
+    K = len(starts)
     if K == 0:
         return 0.0, 0.0, 0.0, 0.0, 0.0
 
@@ -1784,8 +1643,9 @@ def _overlap_dof_nb(w: np.ndarray, starts: np.ndarray) -> float:
 # Goertzel recurrence. The window and the sums repeat NumPy's operations in
 # NumPy's order, so they equal np.kaiser(L + 1, beta)[:-1], np.sum(w), and
 # np.sum(w * w) bit for bit. Those helpers are compiled with fastmath off.
-# The Goertzel helpers keep fastmath on and repeat the expressions of the
-# per-bin kernels above, so MXX, MYY, mu_r, mu_i, and M2 match those kernels.
+# The Goertzel helpers keep fastmath on and repeat the Reinsch expressions of
+# the per-bin compiled path, so MXX, MYY, mu_r, mu_i, and M2 match those kernels.
+# Low-frequency and high-frequency branches are separate helpers.
 
 if _i0A is None or _i0B is None:  # pragma: no cover
     _I0_TABLES = None
@@ -2074,48 +1934,19 @@ def _window_sums(w: np.ndarray) -> tuple[float, float]:
 
 
 @_njit(cache=True, fastmath=True)
-def _goertzel8_shift_auto(
+def _goertzel8_shift_auto_low(
     x: np.ndarray,
     starts: np.ndarray,
     j: int,
     L: int,
     w: np.ndarray,
-    cosw: float,
+    rec: float,
+    out: float,
     sinw: float,
-    coeff: float,
     shift: np.ndarray,
     xx: np.ndarray,
 ) -> None:
-    """Auto powers of segments ``j`` to ``j + 7`` of ``(x - shift[k]) * w``.
-
-    Eight independent recurrences advance together, so a step does not
-    wait on the previous one. Each is the per-bin kernel's
-    ``s0 = v + coeff * s1 - s2``. ``shift`` holds the segment means for
-    ``order = 0`` and zeros for ``order = -1``. Subtracting ``+0.0``
-    returns the sample unchanged. The power ``r * r + i * i`` is formed
-    here, next to the recurrence, as in the per-bin kernel. Forming it
-    from stored ``r`` and ``i`` lets LLVM fuse a different multiply-add
-    and moves the last bit.
-
-    Parameters
-    ----------
-    x : (N,) ndarray
-        Series.
-    starts : (K,) ndarray
-        Segment starts of the bin.
-    j : int
-        First of the eight segments.
-    L : int
-        Segment length.
-    w : (L,) ndarray
-        Window.
-    cosw, sinw, coeff : float
-        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
-    shift : (8,) ndarray
-        Value subtracted from every sample of each segment.
-    xx : (K,) ndarray
-        Output. Entries ``j`` to ``j + 7`` receive ``|X|**2``.
-    """
+    """Low-frequency Reinsch branch of ``_goertzel8_shift_auto``."""
     p0 = starts[j]
     p1 = starts[j + 1]
     p2 = starts[j + 2]
@@ -2132,50 +1963,193 @@ def _goertzel8_shift_auto(
     m5 = shift[5]
     m6 = shift[6]
     m7 = shift[7]
-    a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = 0.0
-    c0 = c1 = c2 = c3 = c4 = c5 = c6 = c7 = 0.0
+    s0 = s1 = s2 = s3 = s4 = s5 = s6 = s7 = 0.0
+    d0 = d1 = d2 = d3 = d4 = d5 = d6 = d7 = 0.0
     for n in range(L):
         wn = w[n]
-        z0 = (x[p0 + n] - m0) * wn + coeff * a0 - c0
-        z1 = (x[p1 + n] - m1) * wn + coeff * a1 - c1
-        z2 = (x[p2 + n] - m2) * wn + coeff * a2 - c2
-        z3 = (x[p3 + n] - m3) * wn + coeff * a3 - c3
-        z4 = (x[p4 + n] - m4) * wn + coeff * a4 - c4
-        z5 = (x[p5 + n] - m5) * wn + coeff * a5 - c5
-        z6 = (x[p6 + n] - m6) * wn + coeff * a6 - c6
-        z7 = (x[p7 + n] - m7) * wn + coeff * a7 - c7
-        c0, a0 = a0, z0
-        c1, a1 = a1, z1
-        c2, a2 = a2, z2
-        c3, a3 = a3, z3
-        c4, a4 = a4, z4
-        c5, a5 = a5, z5
-        c6, a6 = a6, z6
-        c7, a7 = a7, z7
-    r = a0 - c0 * cosw
-    i = c0 * sinw
+        d0 = (x[p0 + n] - m0) * wn - rec * s0 + d0
+        d1 = (x[p1 + n] - m1) * wn - rec * s1 + d1
+        d2 = (x[p2 + n] - m2) * wn - rec * s2 + d2
+        d3 = (x[p3 + n] - m3) * wn - rec * s3 + d3
+        d4 = (x[p4 + n] - m4) * wn - rec * s4 + d4
+        d5 = (x[p5 + n] - m5) * wn - rec * s5 + d5
+        d6 = (x[p6 + n] - m6) * wn - rec * s6 + d6
+        d7 = (x[p7 + n] - m7) * wn - rec * s7 + d7
+        s0 = s0 + d0
+        s1 = s1 + d1
+        s2 = s2 + d2
+        s3 = s3 + d3
+        s4 = s4 + d4
+        s5 = s5 + d5
+        s6 = s6 + d6
+        s7 = s7 + d7
+    s_penultimate = s0 - d0
+    r = d0 + out * s_penultimate
+    i = sinw * s_penultimate
     xx[j] = r * r + i * i
-    r = a1 - c1 * cosw
-    i = c1 * sinw
+    s_penultimate = s1 - d1
+    r = d1 + out * s_penultimate
+    i = sinw * s_penultimate
     xx[j + 1] = r * r + i * i
-    r = a2 - c2 * cosw
-    i = c2 * sinw
+    s_penultimate = s2 - d2
+    r = d2 + out * s_penultimate
+    i = sinw * s_penultimate
     xx[j + 2] = r * r + i * i
-    r = a3 - c3 * cosw
-    i = c3 * sinw
+    s_penultimate = s3 - d3
+    r = d3 + out * s_penultimate
+    i = sinw * s_penultimate
     xx[j + 3] = r * r + i * i
-    r = a4 - c4 * cosw
-    i = c4 * sinw
+    s_penultimate = s4 - d4
+    r = d4 + out * s_penultimate
+    i = sinw * s_penultimate
     xx[j + 4] = r * r + i * i
-    r = a5 - c5 * cosw
-    i = c5 * sinw
+    s_penultimate = s5 - d5
+    r = d5 + out * s_penultimate
+    i = sinw * s_penultimate
     xx[j + 5] = r * r + i * i
-    r = a6 - c6 * cosw
-    i = c6 * sinw
+    s_penultimate = s6 - d6
+    r = d6 + out * s_penultimate
+    i = sinw * s_penultimate
     xx[j + 6] = r * r + i * i
-    r = a7 - c7 * cosw
-    i = c7 * sinw
+    s_penultimate = s7 - d7
+    r = d7 + out * s_penultimate
+    i = sinw * s_penultimate
     xx[j + 7] = r * r + i * i
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel8_shift_auto_high(
+    x: np.ndarray,
+    starts: np.ndarray,
+    j: int,
+    L: int,
+    w: np.ndarray,
+    rec: float,
+    out: float,
+    sinw: float,
+    shift: np.ndarray,
+    xx: np.ndarray,
+) -> None:
+    """High-frequency Reinsch branch of ``_goertzel8_shift_auto``."""
+    p0 = starts[j]
+    p1 = starts[j + 1]
+    p2 = starts[j + 2]
+    p3 = starts[j + 3]
+    p4 = starts[j + 4]
+    p5 = starts[j + 5]
+    p6 = starts[j + 6]
+    p7 = starts[j + 7]
+    m0 = shift[0]
+    m1 = shift[1]
+    m2 = shift[2]
+    m3 = shift[3]
+    m4 = shift[4]
+    m5 = shift[5]
+    m6 = shift[6]
+    m7 = shift[7]
+    s0 = s1 = s2 = s3 = s4 = s5 = s6 = s7 = 0.0
+    d0 = d1 = d2 = d3 = d4 = d5 = d6 = d7 = 0.0
+    for n in range(L):
+        wn = w[n]
+        d0 = (x[p0 + n] - m0) * wn + rec * s0 - d0
+        d1 = (x[p1 + n] - m1) * wn + rec * s1 - d1
+        d2 = (x[p2 + n] - m2) * wn + rec * s2 - d2
+        d3 = (x[p3 + n] - m3) * wn + rec * s3 - d3
+        d4 = (x[p4 + n] - m4) * wn + rec * s4 - d4
+        d5 = (x[p5 + n] - m5) * wn + rec * s5 - d5
+        d6 = (x[p6 + n] - m6) * wn + rec * s6 - d6
+        d7 = (x[p7 + n] - m7) * wn + rec * s7 - d7
+        s0 = d0 - s0
+        s1 = d1 - s1
+        s2 = d2 - s2
+        s3 = d3 - s3
+        s4 = d4 - s4
+        s5 = d5 - s5
+        s6 = d6 - s6
+        s7 = d7 - s7
+    s_penultimate = d0 - s0
+    r = d0 - out * s_penultimate
+    i = sinw * s_penultimate
+    xx[j] = r * r + i * i
+    s_penultimate = d1 - s1
+    r = d1 - out * s_penultimate
+    i = sinw * s_penultimate
+    xx[j + 1] = r * r + i * i
+    s_penultimate = d2 - s2
+    r = d2 - out * s_penultimate
+    i = sinw * s_penultimate
+    xx[j + 2] = r * r + i * i
+    s_penultimate = d3 - s3
+    r = d3 - out * s_penultimate
+    i = sinw * s_penultimate
+    xx[j + 3] = r * r + i * i
+    s_penultimate = d4 - s4
+    r = d4 - out * s_penultimate
+    i = sinw * s_penultimate
+    xx[j + 4] = r * r + i * i
+    s_penultimate = d5 - s5
+    r = d5 - out * s_penultimate
+    i = sinw * s_penultimate
+    xx[j + 5] = r * r + i * i
+    s_penultimate = d6 - s6
+    r = d6 - out * s_penultimate
+    i = sinw * s_penultimate
+    xx[j + 6] = r * r + i * i
+    s_penultimate = d7 - s7
+    r = d7 - out * s_penultimate
+    i = sinw * s_penultimate
+    xx[j + 7] = r * r + i * i
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel8_shift_auto(
+    x: np.ndarray,
+    starts: np.ndarray,
+    j: int,
+    L: int,
+    w: np.ndarray,
+    omega: float,
+    cosw: float,
+    sinw: float,
+    shift: np.ndarray,
+    xx: np.ndarray,
+) -> None:
+    """Auto powers of segments ``j`` to ``j + 7`` of ``(x - shift[k]) * w``.
+
+    Eight independent Reinsch recurrences advance together, so a step does
+    not wait on the previous one. Each is the per-bin kernel's branch.
+    ``shift`` holds the segment means for ``order = 0`` and zeros for
+    ``order = -1``. Subtracting ``+0.0`` returns the sample unchanged.
+    The power ``r * r + i * i`` is formed here, next to the recurrence,
+    as in the per-bin kernel. Forming it from stored ``r`` and ``i`` lets
+    LLVM fuse a different multiply-add and moves the last bit.
+
+    Parameters
+    ----------
+    x : (N,) ndarray
+        Series.
+    starts : (K,) ndarray
+        Segment starts of the bin.
+    j : int
+        First of the eight segments.
+    L : int
+        Segment length.
+    w : (L,) ndarray
+        Window.
+    omega : float
+        Digital radian frequency.
+    cosw, sinw : float
+        ``cos(omega)`` and ``sin(omega)``.
+    shift : (8,) ndarray
+        Value subtracted from every sample of each segment.
+    xx : (K,) ndarray
+        Output. Entries ``j`` to ``j + 7`` receive ``|X|**2``.
+    """
+    low, rec, out = _reinsch_terms(omega, cosw)
+    if low:
+        _goertzel8_shift_auto_low(x, starts, j, L, w, rec, out, sinw, shift, xx)
+    else:
+        _goertzel8_shift_auto_high(x, starts, j, L, w, rec, out, sinw, shift, xx)
 
 
 @_njit(cache=True, fastmath=True)
@@ -2185,16 +2159,16 @@ def _goertzel8_poly_auto(
     j: int,
     L: int,
     w: np.ndarray,
+    omega: float,
     cosw: float,
     sinw: float,
-    coeff: float,
     Q: np.ndarray,
     xx: np.ndarray,
 ) -> None:
     """Auto powers of segments ``j`` to ``j + 7`` after a polynomial detrend.
 
     Each segment subtracts ``Q @ (Q.T @ segment)`` one row at a time, with
-    the helpers of ``_stats_poly_auto``. Eight recurrences advance
+    the helpers of ``_stats_poly_auto``. Eight Reinsch recurrences advance
     together, and each power is formed next to its recurrence.
 
     Parameters
@@ -2209,8 +2183,10 @@ def _goertzel8_poly_auto(
         Segment length.
     w : (L,) ndarray
         Window.
-    cosw, sinw, coeff : float
-        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    omega : float
+        Digital radian frequency.
+    cosw, sinw : float
+        ``cos(omega)`` and ``sin(omega)``.
     Q : (L, order + 1) ndarray
         Orthonormal basis from ``_build_Q``.
     xx : (K,) ndarray
@@ -2232,58 +2208,143 @@ def _goertzel8_poly_auto(
     g5 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p5, L)
     g6 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p6, L)
     g7 = _apply_poly_detrend_inplace_nb_alpha(x, Q, p7, L)
-    a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = 0.0
-    c0 = c1 = c2 = c3 = c4 = c5 = c6 = c7 = 0.0
-    for n in range(L):
-        wn = w[n]
-        q0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g0)
-        q1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
-        q2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
-        q3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g3)
-        q4 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g4)
-        q5 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g5)
-        q6 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g6)
-        q7 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g7)
-        z0 = (x[p0 + n] - q0) * wn + coeff * a0 - c0
-        z1 = (x[p1 + n] - q1) * wn + coeff * a1 - c1
-        z2 = (x[p2 + n] - q2) * wn + coeff * a2 - c2
-        z3 = (x[p3 + n] - q3) * wn + coeff * a3 - c3
-        z4 = (x[p4 + n] - q4) * wn + coeff * a4 - c4
-        z5 = (x[p5 + n] - q5) * wn + coeff * a5 - c5
-        z6 = (x[p6 + n] - q6) * wn + coeff * a6 - c6
-        z7 = (x[p7 + n] - q7) * wn + coeff * a7 - c7
-        c0, a0 = a0, z0
-        c1, a1 = a1, z1
-        c2, a2 = a2, z2
-        c3, a3 = a3, z3
-        c4, a4 = a4, z4
-        c5, a5 = a5, z5
-        c6, a6 = a6, z6
-        c7, a7 = a7, z7
-    r = a0 - c0 * cosw
-    i = c0 * sinw
-    xx[j] = r * r + i * i
-    r = a1 - c1 * cosw
-    i = c1 * sinw
-    xx[j + 1] = r * r + i * i
-    r = a2 - c2 * cosw
-    i = c2 * sinw
-    xx[j + 2] = r * r + i * i
-    r = a3 - c3 * cosw
-    i = c3 * sinw
-    xx[j + 3] = r * r + i * i
-    r = a4 - c4 * cosw
-    i = c4 * sinw
-    xx[j + 4] = r * r + i * i
-    r = a5 - c5 * cosw
-    i = c5 * sinw
-    xx[j + 5] = r * r + i * i
-    r = a6 - c6 * cosw
-    i = c6 * sinw
-    xx[j + 6] = r * r + i * i
-    r = a7 - c7 * cosw
-    i = c7 * sinw
-    xx[j + 7] = r * r + i * i
+    low, rec, out = _reinsch_terms(omega, cosw)
+    s0 = s1 = s2 = s3 = s4 = s5 = s6 = s7 = 0.0
+    d0 = d1 = d2 = d3 = d4 = d5 = d6 = d7 = 0.0
+    if low:
+        for n in range(L):
+            wn = w[n]
+            q0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g0)
+            q1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
+            q2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
+            q3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g3)
+            q4 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g4)
+            q5 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g5)
+            q6 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g6)
+            q7 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g7)
+            z0 = (x[p0 + n] - q0) * wn
+            z1 = (x[p1 + n] - q1) * wn
+            z2 = (x[p2 + n] - q2) * wn
+            z3 = (x[p3 + n] - q3) * wn
+            z4 = (x[p4 + n] - q4) * wn
+            z5 = (x[p5 + n] - q5) * wn
+            z6 = (x[p6 + n] - q6) * wn
+            z7 = (x[p7 + n] - q7) * wn
+            d0 = z0 - rec * s0 + d0
+            d1 = z1 - rec * s1 + d1
+            d2 = z2 - rec * s2 + d2
+            d3 = z3 - rec * s3 + d3
+            d4 = z4 - rec * s4 + d4
+            d5 = z5 - rec * s5 + d5
+            d6 = z6 - rec * s6 + d6
+            d7 = z7 - rec * s7 + d7
+            s0 = s0 + d0
+            s1 = s1 + d1
+            s2 = s2 + d2
+            s3 = s3 + d3
+            s4 = s4 + d4
+            s5 = s5 + d5
+            s6 = s6 + d6
+            s7 = s7 + d7
+        s_penultimate = s0 - d0
+        r = d0 + out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j] = r * r + i * i
+        s_penultimate = s1 - d1
+        r = d1 + out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 1] = r * r + i * i
+        s_penultimate = s2 - d2
+        r = d2 + out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 2] = r * r + i * i
+        s_penultimate = s3 - d3
+        r = d3 + out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 3] = r * r + i * i
+        s_penultimate = s4 - d4
+        r = d4 + out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 4] = r * r + i * i
+        s_penultimate = s5 - d5
+        r = d5 + out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 5] = r * r + i * i
+        s_penultimate = s6 - d6
+        r = d6 + out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 6] = r * r + i * i
+        s_penultimate = s7 - d7
+        r = d7 + out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 7] = r * r + i * i
+    else:
+        for n in range(L):
+            wn = w[n]
+            q0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g0)
+            q1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
+            q2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
+            q3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g3)
+            q4 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g4)
+            q5 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g5)
+            q6 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g6)
+            q7 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g7)
+            z0 = (x[p0 + n] - q0) * wn
+            z1 = (x[p1 + n] - q1) * wn
+            z2 = (x[p2 + n] - q2) * wn
+            z3 = (x[p3 + n] - q3) * wn
+            z4 = (x[p4 + n] - q4) * wn
+            z5 = (x[p5 + n] - q5) * wn
+            z6 = (x[p6 + n] - q6) * wn
+            z7 = (x[p7 + n] - q7) * wn
+            d0 = z0 + rec * s0 - d0
+            d1 = z1 + rec * s1 - d1
+            d2 = z2 + rec * s2 - d2
+            d3 = z3 + rec * s3 - d3
+            d4 = z4 + rec * s4 - d4
+            d5 = z5 + rec * s5 - d5
+            d6 = z6 + rec * s6 - d6
+            d7 = z7 + rec * s7 - d7
+            s0 = d0 - s0
+            s1 = d1 - s1
+            s2 = d2 - s2
+            s3 = d3 - s3
+            s4 = d4 - s4
+            s5 = d5 - s5
+            s6 = d6 - s6
+            s7 = d7 - s7
+        s_penultimate = d0 - s0
+        r = d0 - out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j] = r * r + i * i
+        s_penultimate = d1 - s1
+        r = d1 - out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 1] = r * r + i * i
+        s_penultimate = d2 - s2
+        r = d2 - out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 2] = r * r + i * i
+        s_penultimate = d3 - s3
+        r = d3 - out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 3] = r * r + i * i
+        s_penultimate = d4 - s4
+        r = d4 - out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 4] = r * r + i * i
+        s_penultimate = d5 - s5
+        r = d5 - out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 5] = r * r + i * i
+        s_penultimate = d6 - s6
+        r = d6 - out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 6] = r * r + i * i
+        s_penultimate = d7 - s7
+        r = d7 - out * s_penultimate
+        i = sinw * s_penultimate
+        xx[j + 7] = r * r + i * i
 
 
 @_njit(cache=True, fastmath=True)
@@ -2294,9 +2355,9 @@ def _goertzel4_shift_csd(
     j: int,
     L: int,
     w: np.ndarray,
+    omega: float,
     cosw: float,
     sinw: float,
-    coeff: float,
     shift1: np.ndarray,
     shift2: np.ndarray,
     xx: np.ndarray,
@@ -2306,11 +2367,11 @@ def _goertzel4_shift_csd(
 ) -> None:
     """Cross products of segments ``j`` to ``j + 3`` of two shifted series.
 
-    Four segments of each channel advance together, eight recurrences in
-    all. ``shift1`` and ``shift2`` hold the segment means for
-    ``order = 0`` and zeros for ``order = -1``. The products are those of
-    ``_stats_win_only_csd``, formed next to the recurrences. The sign is
-    ``Pxy = X * conj(Y)``.
+    Four segments of each channel advance together, eight Reinsch
+    recurrences in all. ``shift1`` and ``shift2`` hold the segment means
+    for ``order = 0`` and zeros for ``order = -1``. The products are those
+    of ``_stats_win_only_csd``, formed next to the recurrences. The sign
+    is ``Pxy = X * conj(Y)``.
 
     Parameters
     ----------
@@ -2324,8 +2385,10 @@ def _goertzel4_shift_csd(
         Segment length.
     w : (L,) ndarray
         Window.
-    cosw, sinw, coeff : float
-        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    omega : float
+        Digital radian frequency.
+    cosw, sinw : float
+        ``cos(omega)`` and ``sin(omega)``.
     shift1, shift2 : (4,) ndarray
         Values subtracted from each segment of ``x1`` and ``x2``.
     xx, yy, xyr, xyi : (K,) ndarray
@@ -2344,60 +2407,129 @@ def _goertzel4_shift_csd(
     h2 = shift2[2]
     m3 = shift1[3]
     h3 = shift2[3]
-    a0 = a1 = a2 = a3 = 0.0
-    c0 = c1 = c2 = c3 = 0.0
-    b0 = b1 = b2 = b3 = 0.0
-    d0 = d1 = d2 = d3 = 0.0
-    for n in range(L):
-        wn = w[n]
-        z0 = (x1[p0 + n] - m0) * wn + coeff * a0 - c0
-        y0 = (x2[p0 + n] - h0) * wn + coeff * b0 - d0
-        z1 = (x1[p1 + n] - m1) * wn + coeff * a1 - c1
-        y1 = (x2[p1 + n] - h1) * wn + coeff * b1 - d1
-        z2 = (x1[p2 + n] - m2) * wn + coeff * a2 - c2
-        y2 = (x2[p2 + n] - h2) * wn + coeff * b2 - d2
-        z3 = (x1[p3 + n] - m3) * wn + coeff * a3 - c3
-        y3 = (x2[p3 + n] - h3) * wn + coeff * b3 - d3
-        c0, a0 = a0, z0
-        d0, b0 = b0, y0
-        c1, a1 = a1, z1
-        d1, b1 = b1, y1
-        c2, a2 = a2, z2
-        d2, b2 = b2, y2
-        c3, a3 = a3, z3
-        d3, b3 = b3, y3
-    r1 = a0 - c0 * cosw
-    i1 = c0 * sinw
-    r2 = b0 - d0 * cosw
-    i2 = d0 * sinw
-    xx[j] = r1 * r1 + i1 * i1
-    yy[j] = r2 * r2 + i2 * i2
-    xyr[j] = r1 * r2 + i1 * i2
-    xyi[j] = i1 * r2 - r1 * i2
-    r1 = a1 - c1 * cosw
-    i1 = c1 * sinw
-    r2 = b1 - d1 * cosw
-    i2 = d1 * sinw
-    xx[j + 1] = r1 * r1 + i1 * i1
-    yy[j + 1] = r2 * r2 + i2 * i2
-    xyr[j + 1] = r1 * r2 + i1 * i2
-    xyi[j + 1] = i1 * r2 - r1 * i2
-    r1 = a2 - c2 * cosw
-    i1 = c2 * sinw
-    r2 = b2 - d2 * cosw
-    i2 = d2 * sinw
-    xx[j + 2] = r1 * r1 + i1 * i1
-    yy[j + 2] = r2 * r2 + i2 * i2
-    xyr[j + 2] = r1 * r2 + i1 * i2
-    xyi[j + 2] = i1 * r2 - r1 * i2
-    r1 = a3 - c3 * cosw
-    i1 = c3 * sinw
-    r2 = b3 - d3 * cosw
-    i2 = d3 * sinw
-    xx[j + 3] = r1 * r1 + i1 * i1
-    yy[j + 3] = r2 * r2 + i2 * i2
-    xyr[j + 3] = r1 * r2 + i1 * i2
-    xyi[j + 3] = i1 * r2 - r1 * i2
+    low, rec, out = _reinsch_terms(omega, cosw)
+    sx0 = sx1 = sx2 = sx3 = 0.0
+    dx0 = dx1 = dx2 = dx3 = 0.0
+    sy0 = sy1 = sy2 = sy3 = 0.0
+    dy0 = dy1 = dy2 = dy3 = 0.0
+    if low:
+        for n in range(L):
+            wn = w[n]
+            zx0 = (x1[p0 + n] - m0) * wn
+            zy0 = (x2[p0 + n] - h0) * wn
+            zx1 = (x1[p1 + n] - m1) * wn
+            zy1 = (x2[p1 + n] - h1) * wn
+            zx2 = (x1[p2 + n] - m2) * wn
+            zy2 = (x2[p2 + n] - h2) * wn
+            zx3 = (x1[p3 + n] - m3) * wn
+            zy3 = (x2[p3 + n] - h3) * wn
+            dx0 = zx0 - rec * sx0 + dx0
+            dy0 = zy0 - rec * sy0 + dy0
+            dx1 = zx1 - rec * sx1 + dx1
+            dy1 = zy1 - rec * sy1 + dy1
+            dx2 = zx2 - rec * sx2 + dx2
+            dy2 = zy2 - rec * sy2 + dy2
+            dx3 = zx3 - rec * sx3 + dx3
+            dy3 = zy3 - rec * sy3 + dy3
+            sx0 = sx0 + dx0
+            sy0 = sy0 + dy0
+            sx1 = sx1 + dx1
+            sy1 = sy1 + dy1
+            sx2 = sx2 + dx2
+            sy2 = sy2 + dy2
+            sx3 = sx3 + dx3
+            sy3 = sy3 + dy3
+        r1 = dx0 + out * (sx0 - dx0)
+        i1 = sinw * (sx0 - dx0)
+        r2 = dy0 + out * (sy0 - dy0)
+        i2 = sinw * (sy0 - dy0)
+        xx[j] = r1 * r1 + i1 * i1
+        yy[j] = r2 * r2 + i2 * i2
+        xyr[j] = r1 * r2 + i1 * i2
+        xyi[j] = i1 * r2 - r1 * i2
+        r1 = dx1 + out * (sx1 - dx1)
+        i1 = sinw * (sx1 - dx1)
+        r2 = dy1 + out * (sy1 - dy1)
+        i2 = sinw * (sy1 - dy1)
+        xx[j + 1] = r1 * r1 + i1 * i1
+        yy[j + 1] = r2 * r2 + i2 * i2
+        xyr[j + 1] = r1 * r2 + i1 * i2
+        xyi[j + 1] = i1 * r2 - r1 * i2
+        r1 = dx2 + out * (sx2 - dx2)
+        i1 = sinw * (sx2 - dx2)
+        r2 = dy2 + out * (sy2 - dy2)
+        i2 = sinw * (sy2 - dy2)
+        xx[j + 2] = r1 * r1 + i1 * i1
+        yy[j + 2] = r2 * r2 + i2 * i2
+        xyr[j + 2] = r1 * r2 + i1 * i2
+        xyi[j + 2] = i1 * r2 - r1 * i2
+        r1 = dx3 + out * (sx3 - dx3)
+        i1 = sinw * (sx3 - dx3)
+        r2 = dy3 + out * (sy3 - dy3)
+        i2 = sinw * (sy3 - dy3)
+        xx[j + 3] = r1 * r1 + i1 * i1
+        yy[j + 3] = r2 * r2 + i2 * i2
+        xyr[j + 3] = r1 * r2 + i1 * i2
+        xyi[j + 3] = i1 * r2 - r1 * i2
+    else:
+        for n in range(L):
+            wn = w[n]
+            zx0 = (x1[p0 + n] - m0) * wn
+            zy0 = (x2[p0 + n] - h0) * wn
+            zx1 = (x1[p1 + n] - m1) * wn
+            zy1 = (x2[p1 + n] - h1) * wn
+            zx2 = (x1[p2 + n] - m2) * wn
+            zy2 = (x2[p2 + n] - h2) * wn
+            zx3 = (x1[p3 + n] - m3) * wn
+            zy3 = (x2[p3 + n] - h3) * wn
+            dx0 = zx0 + rec * sx0 - dx0
+            dy0 = zy0 + rec * sy0 - dy0
+            dx1 = zx1 + rec * sx1 - dx1
+            dy1 = zy1 + rec * sy1 - dy1
+            dx2 = zx2 + rec * sx2 - dx2
+            dy2 = zy2 + rec * sy2 - dy2
+            dx3 = zx3 + rec * sx3 - dx3
+            dy3 = zy3 + rec * sy3 - dy3
+            sx0 = dx0 - sx0
+            sy0 = dy0 - sy0
+            sx1 = dx1 - sx1
+            sy1 = dy1 - sy1
+            sx2 = dx2 - sx2
+            sy2 = dy2 - sy2
+            sx3 = dx3 - sx3
+            sy3 = dy3 - sy3
+        r1 = dx0 - out * (dx0 - sx0)
+        i1 = sinw * (dx0 - sx0)
+        r2 = dy0 - out * (dy0 - sy0)
+        i2 = sinw * (dy0 - sy0)
+        xx[j] = r1 * r1 + i1 * i1
+        yy[j] = r2 * r2 + i2 * i2
+        xyr[j] = r1 * r2 + i1 * i2
+        xyi[j] = i1 * r2 - r1 * i2
+        r1 = dx1 - out * (dx1 - sx1)
+        i1 = sinw * (dx1 - sx1)
+        r2 = dy1 - out * (dy1 - sy1)
+        i2 = sinw * (dy1 - sy1)
+        xx[j + 1] = r1 * r1 + i1 * i1
+        yy[j + 1] = r2 * r2 + i2 * i2
+        xyr[j + 1] = r1 * r2 + i1 * i2
+        xyi[j + 1] = i1 * r2 - r1 * i2
+        r1 = dx2 - out * (dx2 - sx2)
+        i1 = sinw * (dx2 - sx2)
+        r2 = dy2 - out * (dy2 - sy2)
+        i2 = sinw * (dy2 - sy2)
+        xx[j + 2] = r1 * r1 + i1 * i1
+        yy[j + 2] = r2 * r2 + i2 * i2
+        xyr[j + 2] = r1 * r2 + i1 * i2
+        xyi[j + 2] = i1 * r2 - r1 * i2
+        r1 = dx3 - out * (dx3 - sx3)
+        i1 = sinw * (dx3 - sx3)
+        r2 = dy3 - out * (dy3 - sy3)
+        i2 = sinw * (dy3 - sy3)
+        xx[j + 3] = r1 * r1 + i1 * i1
+        yy[j + 3] = r2 * r2 + i2 * i2
+        xyr[j + 3] = r1 * r2 + i1 * i2
+        xyi[j + 3] = i1 * r2 - r1 * i2
 
 
 @_njit(cache=True, fastmath=True)
@@ -2408,9 +2540,9 @@ def _goertzel4_poly_csd(
     j: int,
     L: int,
     w: np.ndarray,
+    omega: float,
     cosw: float,
     sinw: float,
-    coeff: float,
     Q: np.ndarray,
     xx: np.ndarray,
     yy: np.ndarray,
@@ -2435,8 +2567,10 @@ def _goertzel4_poly_csd(
         Segment length.
     w : (L,) ndarray
         Window.
-    cosw, sinw, coeff : float
-        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    omega : float
+        Digital radian frequency.
+    cosw, sinw : float
+        ``cos(omega)`` and ``sin(omega)``.
     Q : (L, order + 1) ndarray
         Orthonormal basis from ``_build_Q``.
     xx, yy, xyr, xyi : (K,) ndarray
@@ -2455,68 +2589,145 @@ def _goertzel4_poly_csd(
     f2 = _apply_poly_detrend_inplace_nb_alpha(x2, Q, p2, L)
     g3 = _apply_poly_detrend_inplace_nb_alpha(x1, Q, p3, L)
     f3 = _apply_poly_detrend_inplace_nb_alpha(x2, Q, p3, L)
-    a0 = a1 = a2 = a3 = 0.0
-    c0 = c1 = c2 = c3 = 0.0
-    b0 = b1 = b2 = b3 = 0.0
-    d0 = d1 = d2 = d3 = 0.0
-    for n in range(L):
-        wn = w[n]
-        q0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g0)
-        u0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f0)
-        q1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
-        u1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f1)
-        q2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
-        u2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f2)
-        q3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g3)
-        u3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f3)
-        z0 = (x1[p0 + n] - q0) * wn + coeff * a0 - c0
-        y0 = (x2[p0 + n] - u0) * wn + coeff * b0 - d0
-        z1 = (x1[p1 + n] - q1) * wn + coeff * a1 - c1
-        y1 = (x2[p1 + n] - u1) * wn + coeff * b1 - d1
-        z2 = (x1[p2 + n] - q2) * wn + coeff * a2 - c2
-        y2 = (x2[p2 + n] - u2) * wn + coeff * b2 - d2
-        z3 = (x1[p3 + n] - q3) * wn + coeff * a3 - c3
-        y3 = (x2[p3 + n] - u3) * wn + coeff * b3 - d3
-        c0, a0 = a0, z0
-        d0, b0 = b0, y0
-        c1, a1 = a1, z1
-        d1, b1 = b1, y1
-        c2, a2 = a2, z2
-        d2, b2 = b2, y2
-        c3, a3 = a3, z3
-        d3, b3 = b3, y3
-    r1 = a0 - c0 * cosw
-    i1 = c0 * sinw
-    r2 = b0 - d0 * cosw
-    i2 = d0 * sinw
-    xx[j] = r1 * r1 + i1 * i1
-    yy[j] = r2 * r2 + i2 * i2
-    xyr[j] = r1 * r2 + i1 * i2
-    xyi[j] = i1 * r2 - r1 * i2
-    r1 = a1 - c1 * cosw
-    i1 = c1 * sinw
-    r2 = b1 - d1 * cosw
-    i2 = d1 * sinw
-    xx[j + 1] = r1 * r1 + i1 * i1
-    yy[j + 1] = r2 * r2 + i2 * i2
-    xyr[j + 1] = r1 * r2 + i1 * i2
-    xyi[j + 1] = i1 * r2 - r1 * i2
-    r1 = a2 - c2 * cosw
-    i1 = c2 * sinw
-    r2 = b2 - d2 * cosw
-    i2 = d2 * sinw
-    xx[j + 2] = r1 * r1 + i1 * i1
-    yy[j + 2] = r2 * r2 + i2 * i2
-    xyr[j + 2] = r1 * r2 + i1 * i2
-    xyi[j + 2] = i1 * r2 - r1 * i2
-    r1 = a3 - c3 * cosw
-    i1 = c3 * sinw
-    r2 = b3 - d3 * cosw
-    i2 = d3 * sinw
-    xx[j + 3] = r1 * r1 + i1 * i1
-    yy[j + 3] = r2 * r2 + i2 * i2
-    xyr[j + 3] = r1 * r2 + i1 * i2
-    xyi[j + 3] = i1 * r2 - r1 * i2
+    low, rec, out = _reinsch_terms(omega, cosw)
+    sx0 = sx1 = sx2 = sx3 = 0.0
+    dx0 = dx1 = dx2 = dx3 = 0.0
+    sy0 = sy1 = sy2 = sy3 = 0.0
+    dy0 = dy1 = dy2 = dy3 = 0.0
+    if low:
+        for n in range(L):
+            wn = w[n]
+            q0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g0)
+            u0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f0)
+            q1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
+            u1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f1)
+            q2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
+            u2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f2)
+            q3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g3)
+            u3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f3)
+            zx0 = (x1[p0 + n] - q0) * wn
+            zy0 = (x2[p0 + n] - u0) * wn
+            zx1 = (x1[p1 + n] - q1) * wn
+            zy1 = (x2[p1 + n] - u1) * wn
+            zx2 = (x1[p2 + n] - q2) * wn
+            zy2 = (x2[p2 + n] - u2) * wn
+            zx3 = (x1[p3 + n] - q3) * wn
+            zy3 = (x2[p3 + n] - u3) * wn
+            dx0 = zx0 - rec * sx0 + dx0
+            dy0 = zy0 - rec * sy0 + dy0
+            dx1 = zx1 - rec * sx1 + dx1
+            dy1 = zy1 - rec * sy1 + dy1
+            dx2 = zx2 - rec * sx2 + dx2
+            dy2 = zy2 - rec * sy2 + dy2
+            dx3 = zx3 - rec * sx3 + dx3
+            dy3 = zy3 - rec * sy3 + dy3
+            sx0 = sx0 + dx0
+            sy0 = sy0 + dy0
+            sx1 = sx1 + dx1
+            sy1 = sy1 + dy1
+            sx2 = sx2 + dx2
+            sy2 = sy2 + dy2
+            sx3 = sx3 + dx3
+            sy3 = sy3 + dy3
+        r1 = dx0 + out * (sx0 - dx0)
+        i1 = sinw * (sx0 - dx0)
+        r2 = dy0 + out * (sy0 - dy0)
+        i2 = sinw * (sy0 - dy0)
+        xx[j] = r1 * r1 + i1 * i1
+        yy[j] = r2 * r2 + i2 * i2
+        xyr[j] = r1 * r2 + i1 * i2
+        xyi[j] = i1 * r2 - r1 * i2
+        r1 = dx1 + out * (sx1 - dx1)
+        i1 = sinw * (sx1 - dx1)
+        r2 = dy1 + out * (sy1 - dy1)
+        i2 = sinw * (sy1 - dy1)
+        xx[j + 1] = r1 * r1 + i1 * i1
+        yy[j + 1] = r2 * r2 + i2 * i2
+        xyr[j + 1] = r1 * r2 + i1 * i2
+        xyi[j + 1] = i1 * r2 - r1 * i2
+        r1 = dx2 + out * (sx2 - dx2)
+        i1 = sinw * (sx2 - dx2)
+        r2 = dy2 + out * (sy2 - dy2)
+        i2 = sinw * (sy2 - dy2)
+        xx[j + 2] = r1 * r1 + i1 * i1
+        yy[j + 2] = r2 * r2 + i2 * i2
+        xyr[j + 2] = r1 * r2 + i1 * i2
+        xyi[j + 2] = i1 * r2 - r1 * i2
+        r1 = dx3 + out * (sx3 - dx3)
+        i1 = sinw * (sx3 - dx3)
+        r2 = dy3 + out * (sy3 - dy3)
+        i2 = sinw * (sy3 - dy3)
+        xx[j + 3] = r1 * r1 + i1 * i1
+        yy[j + 3] = r2 * r2 + i2 * i2
+        xyr[j + 3] = r1 * r2 + i1 * i2
+        xyi[j + 3] = i1 * r2 - r1 * i2
+    else:
+        for n in range(L):
+            wn = w[n]
+            q0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g0)
+            u0 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f0)
+            q1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
+            u1 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f1)
+            q2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
+            u2 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f2)
+            q3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g3)
+            u3 = _apply_poly_detrend_inplace_nb_rowdot(Q, n, f3)
+            zx0 = (x1[p0 + n] - q0) * wn
+            zy0 = (x2[p0 + n] - u0) * wn
+            zx1 = (x1[p1 + n] - q1) * wn
+            zy1 = (x2[p1 + n] - u1) * wn
+            zx2 = (x1[p2 + n] - q2) * wn
+            zy2 = (x2[p2 + n] - u2) * wn
+            zx3 = (x1[p3 + n] - q3) * wn
+            zy3 = (x2[p3 + n] - u3) * wn
+            dx0 = zx0 + rec * sx0 - dx0
+            dy0 = zy0 + rec * sy0 - dy0
+            dx1 = zx1 + rec * sx1 - dx1
+            dy1 = zy1 + rec * sy1 - dy1
+            dx2 = zx2 + rec * sx2 - dx2
+            dy2 = zy2 + rec * sy2 - dy2
+            dx3 = zx3 + rec * sx3 - dx3
+            dy3 = zy3 + rec * sy3 - dy3
+            sx0 = dx0 - sx0
+            sy0 = dy0 - sy0
+            sx1 = dx1 - sx1
+            sy1 = dy1 - sy1
+            sx2 = dx2 - sx2
+            sy2 = dy2 - sy2
+            sx3 = dx3 - sx3
+            sy3 = dy3 - sy3
+        r1 = dx0 - out * (dx0 - sx0)
+        i1 = sinw * (dx0 - sx0)
+        r2 = dy0 - out * (dy0 - sy0)
+        i2 = sinw * (dy0 - sy0)
+        xx[j] = r1 * r1 + i1 * i1
+        yy[j] = r2 * r2 + i2 * i2
+        xyr[j] = r1 * r2 + i1 * i2
+        xyi[j] = i1 * r2 - r1 * i2
+        r1 = dx1 - out * (dx1 - sx1)
+        i1 = sinw * (dx1 - sx1)
+        r2 = dy1 - out * (dy1 - sy1)
+        i2 = sinw * (dy1 - sy1)
+        xx[j + 1] = r1 * r1 + i1 * i1
+        yy[j + 1] = r2 * r2 + i2 * i2
+        xyr[j + 1] = r1 * r2 + i1 * i2
+        xyi[j + 1] = i1 * r2 - r1 * i2
+        r1 = dx2 - out * (dx2 - sx2)
+        i1 = sinw * (dx2 - sx2)
+        r2 = dy2 - out * (dy2 - sy2)
+        i2 = sinw * (dy2 - sy2)
+        xx[j + 2] = r1 * r1 + i1 * i1
+        yy[j + 2] = r2 * r2 + i2 * i2
+        xyr[j + 2] = r1 * r2 + i1 * i2
+        xyi[j + 2] = i1 * r2 - r1 * i2
+        r1 = dx3 - out * (dx3 - sx3)
+        i1 = sinw * (dx3 - sx3)
+        r2 = dy3 - out * (dy3 - sy3)
+        i2 = sinw * (dy3 - sy3)
+        xx[j + 3] = r1 * r1 + i1 * i1
+        yy[j + 3] = r2 * r2 + i2 * i2
+        xyr[j + 3] = r1 * r2 + i1 * i2
+        xyi[j + 3] = i1 * r2 - r1 * i2
 
 
 @_njit(cache=True, fastmath=True)
@@ -2525,9 +2736,9 @@ def _goertzel1_shift_auto(
     p: int,
     L: int,
     w: np.ndarray,
+    omega: float,
     cosw: float,
     sinw: float,
-    coeff: float,
     m: float,
 ) -> float:
     """Auto power of one segment of ``(x - m) * w`` starting at ``p``.
@@ -2542,8 +2753,10 @@ def _goertzel1_shift_auto(
         Segment length.
     w : (L,) ndarray
         Window.
-    cosw, sinw, coeff : float
-        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    omega : float
+        Digital radian frequency.
+    cosw, sinw : float
+        ``cos(omega)`` and ``sin(omega)``.
     m : float
         Segment mean for ``order = 0``, or ``0.0``.
 
@@ -2552,16 +2765,55 @@ def _goertzel1_shift_auto(
     float
         ``|X|**2``.
     """
-    s0 = 0.0
-    s1 = 0.0
-    s2 = 0.0
+    low, rec, out = _reinsch_terms(omega, cosw)
+    if low:
+        return _goertzel1_shift_auto_low(x, p, L, w, rec, out, sinw, m)
+    return _goertzel1_shift_auto_high(x, p, L, w, rec, out, sinw, m)
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel1_shift_auto_low(
+    x: np.ndarray,
+    p: int,
+    L: int,
+    w: np.ndarray,
+    rec: float,
+    out: float,
+    sinw: float,
+    m: float,
+) -> float:
+    """Low-frequency Reinsch branch of ``_goertzel1_shift_auto``."""
+    s_prev = 0.0
+    d_prev = 0.0
     for n in range(L):
-        v = (x[p + n] - m) * w[n]
-        s0 = v + coeff * s1 - s2
-        s2 = s1
-        s1 = s0
-    r = s1 - s2 * cosw
-    i = s2 * sinw
+        d_prev = (x[p + n] - m) * w[n] - rec * s_prev + d_prev
+        s_prev = s_prev + d_prev
+    s_penultimate = s_prev - d_prev
+    r = d_prev + out * s_penultimate
+    i = sinw * s_penultimate
+    return r * r + i * i
+
+
+@_njit(cache=True, fastmath=True)
+def _goertzel1_shift_auto_high(
+    x: np.ndarray,
+    p: int,
+    L: int,
+    w: np.ndarray,
+    rec: float,
+    out: float,
+    sinw: float,
+    m: float,
+) -> float:
+    """High-frequency Reinsch branch of ``_goertzel1_shift_auto``."""
+    s_prev = 0.0
+    d_prev = 0.0
+    for n in range(L):
+        d_prev = (x[p + n] - m) * w[n] + rec * s_prev - d_prev
+        s_prev = d_prev - s_prev
+    s_penultimate = d_prev - s_prev
+    r = d_prev - out * s_penultimate
+    i = sinw * s_penultimate
     return r * r + i * i
 
 
@@ -2571,9 +2823,9 @@ def _goertzel1_poly_auto(
     p: int,
     L: int,
     w: np.ndarray,
+    omega: float,
     cosw: float,
     sinw: float,
-    coeff: float,
     Q: np.ndarray,
 ) -> float:
     """Auto power of one segment starting at ``p`` after a polynomial detrend.
@@ -2588,8 +2840,10 @@ def _goertzel1_poly_auto(
         Segment length.
     w : (L,) ndarray
         Window.
-    cosw, sinw, coeff : float
-        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    omega : float
+        Digital radian frequency.
+    cosw, sinw : float
+        ``cos(omega)`` and ``sin(omega)``.
     Q : (L, order + 1) ndarray
         Orthonormal basis from ``_build_Q``.
 
@@ -2599,17 +2853,28 @@ def _goertzel1_poly_auto(
         ``|X|**2``.
     """
     g = _apply_poly_detrend_inplace_nb_alpha(x, Q, p, L)
-    s0 = 0.0
-    s1 = 0.0
-    s2 = 0.0
-    for n in range(L):
-        qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g)
-        v = (x[p + n] - qdot) * w[n]
-        s0 = v + coeff * s1 - s2
-        s2 = s1
-        s1 = s0
-    r = s1 - s2 * cosw
-    i = s2 * sinw
+    low, rec, out = _reinsch_terms(omega, cosw)
+    s_prev = 0.0
+    d_prev = 0.0
+    if low:
+        for n in range(L):
+            qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g)
+            v = (x[p + n] - qdot) * w[n]
+            d_prev = v - rec * s_prev + d_prev
+            s_prev = s_prev + d_prev
+    else:
+        for n in range(L):
+            qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g)
+            v = (x[p + n] - qdot) * w[n]
+            d_prev = v + rec * s_prev - d_prev
+            s_prev = d_prev - s_prev
+    if low:
+        s_penultimate = s_prev - d_prev
+        r = d_prev + out * s_penultimate
+    else:
+        s_penultimate = d_prev - s_prev
+        r = d_prev - out * s_penultimate
+    i = sinw * s_penultimate
     return r * r + i * i
 
 
@@ -2620,9 +2885,9 @@ def _goertzel1_shift_csd(
     p: int,
     L: int,
     w: np.ndarray,
+    omega: float,
     cosw: float,
     sinw: float,
-    coeff: float,
     m1: float,
     m2: float,
 ) -> tuple[float, float, float, float]:
@@ -2638,8 +2903,10 @@ def _goertzel1_shift_csd(
         Segment length.
     w : (L,) ndarray
         Window.
-    cosw, sinw, coeff : float
-        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    omega : float
+        Digital radian frequency.
+    cosw, sinw : float
+        ``cos(omega)`` and ``sin(omega)``.
     m1, m2 : float
         Segment means for ``order = 0``, or ``0.0``.
 
@@ -2649,28 +2916,46 @@ def _goertzel1_shift_csd(
         ``|X|**2``, ``|Y|**2``, and the real and imaginary parts of
         ``X * conj(Y)``.
     """
-    s0 = 0.0
+    low, rec, out = _reinsch_terms(omega, cosw)
     s1 = 0.0
-    s2 = 0.0
-    for n in range(L):
-        v = (x1[p + n] - m1) * w[n]
-        s0 = v + coeff * s1 - s2
-        s2 = s1
-        s1 = s0
-    r1 = s1 - s2 * cosw
-    i1 = s2 * sinw
+    d1 = 0.0
+    if low:
+        for n in range(L):
+            v = (x1[p + n] - m1) * w[n]
+            d1 = v - rec * s1 + d1
+            s1 = s1 + d1
+    else:
+        for n in range(L):
+            v = (x1[p + n] - m1) * w[n]
+            d1 = v + rec * s1 - d1
+            s1 = d1 - s1
 
-    s0 = 0.0
-    s1 = 0.0
     s2 = 0.0
-    for n in range(L):
-        v = (x2[p + n] - m2) * w[n]
-        s0 = v + coeff * s1 - s2
-        s2 = s1
-        s1 = s0
-    r2 = s1 - s2 * cosw
-    i2 = s2 * sinw
-
+    d2 = 0.0
+    if low:
+        for n in range(L):
+            v = (x2[p + n] - m2) * w[n]
+            d2 = v - rec * s2 + d2
+            s2 = s2 + d2
+    else:
+        for n in range(L):
+            v = (x2[p + n] - m2) * w[n]
+            d2 = v + rec * s2 - d2
+            s2 = d2 - s2
+    if low:
+        s_penultimate = s1 - d1
+        r1 = d1 + out * s_penultimate
+        i1 = sinw * s_penultimate
+        s_penultimate = s2 - d2
+        r2 = d2 + out * s_penultimate
+        i2 = sinw * s_penultimate
+    else:
+        s_penultimate = d1 - s1
+        r1 = d1 - out * s_penultimate
+        i1 = sinw * s_penultimate
+        s_penultimate = d2 - s2
+        r2 = d2 - out * s_penultimate
+        i2 = sinw * s_penultimate
     return (
         r1 * r1 + i1 * i1,
         r2 * r2 + i2 * i2,
@@ -2686,9 +2971,9 @@ def _goertzel1_poly_csd(
     p: int,
     L: int,
     w: np.ndarray,
+    omega: float,
     cosw: float,
     sinw: float,
-    coeff: float,
     Q: np.ndarray,
 ) -> tuple[float, float, float, float]:
     """Cross products of one segment starting at ``p`` after a polynomial detrend.
@@ -2703,8 +2988,10 @@ def _goertzel1_poly_csd(
         Segment length.
     w : (L,) ndarray
         Window.
-    cosw, sinw, coeff : float
-        ``cos(omega)``, ``sin(omega)``, and ``2 cos(omega)``.
+    omega : float
+        Digital radian frequency.
+    cosw, sinw : float
+        ``cos(omega)`` and ``sin(omega)``.
     Q : (L, order + 1) ndarray
         Orthonormal basis from ``_build_Q``.
 
@@ -2716,31 +3003,51 @@ def _goertzel1_poly_csd(
     """
     g1 = _apply_poly_detrend_inplace_nb_alpha(x1, Q, p, L)
     g2 = _apply_poly_detrend_inplace_nb_alpha(x2, Q, p, L)
+    low, rec, out = _reinsch_terms(omega, cosw)
 
-    s0 = 0.0
     s1 = 0.0
-    s2 = 0.0
-    for n in range(L):
-        qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
-        v = (x1[p + n] - qdot) * w[n]
-        s0 = v + coeff * s1 - s2
-        s2 = s1
-        s1 = s0
-    r1 = s1 - s2 * cosw
-    i1 = s2 * sinw
+    d1 = 0.0
+    if low:
+        for n in range(L):
+            qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
+            v = (x1[p + n] - qdot) * w[n]
+            d1 = v - rec * s1 + d1
+            s1 = s1 + d1
+    else:
+        for n in range(L):
+            qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g1)
+            v = (x1[p + n] - qdot) * w[n]
+            d1 = v + rec * s1 - d1
+            s1 = d1 - s1
 
-    s0 = 0.0
-    s1 = 0.0
     s2 = 0.0
-    for n in range(L):
-        qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
-        v = (x2[p + n] - qdot) * w[n]
-        s0 = v + coeff * s1 - s2
-        s2 = s1
-        s1 = s0
-    r2 = s1 - s2 * cosw
-    i2 = s2 * sinw
-
+    d2 = 0.0
+    if low:
+        for n in range(L):
+            qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
+            v = (x2[p + n] - qdot) * w[n]
+            d2 = v - rec * s2 + d2
+            s2 = s2 + d2
+    else:
+        for n in range(L):
+            qdot = _apply_poly_detrend_inplace_nb_rowdot(Q, n, g2)
+            v = (x2[p + n] - qdot) * w[n]
+            d2 = v + rec * s2 - d2
+            s2 = d2 - s2
+    if low:
+        s_penultimate = s1 - d1
+        r1 = d1 + out * s_penultimate
+        i1 = sinw * s_penultimate
+        s_penultimate = s2 - d2
+        r2 = d2 + out * s_penultimate
+        i2 = sinw * s_penultimate
+    else:
+        s_penultimate = d1 - s1
+        r1 = d1 - out * s_penultimate
+        i1 = sinw * s_penultimate
+        s_penultimate = d2 - s2
+        r2 = d2 - out * s_penultimate
+        i2 = sinw * s_penultimate
     return (
         r1 * r1 + i1 * i1,
         r2 * r2 + i2 * i2,
@@ -2762,7 +3069,7 @@ def _goertzel_auto_bin(
 ) -> None:
     """Auto power of every segment of one bin, in the order of ``starts``.
 
-    Segments go eight at a time through ``_goertzel8_shift_auto`` or
+    Segments go eight at a time through the 8-wide shift helpers or
     ``_goertzel8_poly_auto``. The last ``K % 8`` go one at a time.
 
     Parameters
@@ -2786,28 +3093,36 @@ def _goertzel_auto_bin(
     """
     cosw = np.cos(omega)
     sinw = np.sin(omega)
-    coeff = 2.0 * cosw
+    low, rec, out = _reinsch_terms(omega, cosw)
     K = starts.shape[0]
     shift = np.zeros(8, np.float64)
     j = 0
     while j + 8 <= K:
         if order >= 1:
-            _goertzel8_poly_auto(x, starts, j, L, w, cosw, sinw, coeff, Q, xx)
+            _goertzel8_poly_auto(x, starts, j, L, w, omega, cosw, sinw, Q, xx)
         else:
             if order == 0:
                 for k in range(8):
                     shift[k] = _apply_detrend0_inplace_nb_mean(x, starts[j + k], L)
-            _goertzel8_shift_auto(x, starts, j, L, w, cosw, sinw, coeff, shift, xx)
+            if low:
+                _goertzel8_shift_auto_low(x, starts, j, L, w, rec, out, sinw, shift, xx)
+            else:
+                _goertzel8_shift_auto_high(
+                    x, starts, j, L, w, rec, out, sinw, shift, xx
+                )
         j += 8
     while j < K:
         p = starts[j]
         if order >= 1:
-            xx[j] = _goertzel1_poly_auto(x, p, L, w, cosw, sinw, coeff, Q)
+            xx[j] = _goertzel1_poly_auto(x, p, L, w, omega, cosw, sinw, Q)
         else:
             m = 0.0
             if order == 0:
                 m = _apply_detrend0_inplace_nb_mean(x, p, L)
-            xx[j] = _goertzel1_shift_auto(x, p, L, w, cosw, sinw, coeff, m)
+            if low:
+                xx[j] = _goertzel1_shift_auto_low(x, p, L, w, rec, out, sinw, m)
+            else:
+                xx[j] = _goertzel1_shift_auto_high(x, p, L, w, rec, out, sinw, m)
         j += 1
 
 
@@ -2853,7 +3168,6 @@ def _goertzel_csd_bin(
     """
     cosw = np.cos(omega)
     sinw = np.sin(omega)
-    coeff = 2.0 * cosw
     K = starts.shape[0]
     shift1 = np.zeros(4, np.float64)
     shift2 = np.zeros(4, np.float64)
@@ -2861,7 +3175,7 @@ def _goertzel_csd_bin(
     while j + 4 <= K:
         if order >= 1:
             _goertzel4_poly_csd(
-                x1, x2, starts, j, L, w, cosw, sinw, coeff, Q, xx, yy, xyr, xyi
+                x1, x2, starts, j, L, w, omega, cosw, sinw, Q, xx, yy, xyr, xyi
             )
         else:
             if order == 0:
@@ -2875,9 +3189,9 @@ def _goertzel_csd_bin(
                 j,
                 L,
                 w,
+                omega,
                 cosw,
                 sinw,
-                coeff,
                 shift1,
                 shift2,
                 xx,
@@ -2889,7 +3203,7 @@ def _goertzel_csd_bin(
     while j < K:
         p = starts[j]
         if order >= 1:
-            a, b, c, d = _goertzel1_poly_csd(x1, x2, p, L, w, cosw, sinw, coeff, Q)
+            a, b, c, d = _goertzel1_poly_csd(x1, x2, p, L, w, omega, cosw, sinw, Q)
         else:
             m1 = 0.0
             m2 = 0.0
@@ -2897,7 +3211,7 @@ def _goertzel_csd_bin(
                 m1 = _apply_detrend0_inplace_nb_mean(x1, p, L)
                 m2 = _apply_detrend0_inplace_nb_mean(x2, p, L)
             a, b, c, d = _goertzel1_shift_csd(
-                x1, x2, p, L, w, cosw, sinw, coeff, m1, m2
+                x1, x2, p, L, w, omega, cosw, sinw, m1, m2
             )
         xx[j] = a
         yy[j] = b

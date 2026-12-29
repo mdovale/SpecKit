@@ -103,9 +103,10 @@ def test_direct_dft_matches_production_coefficients():
     """Every detrend order, one window, short and long, integer and fractional.
 
     The near-zero tone is a fraction of a bin. The interior tone is many
-    bins up from zero. Both kernel families are checked. The Goertzel
-    coefficient is rotated by ``exp(-i omega (L-1))`` before it is
-    compared with the direct sum.
+    bins up from zero. The high tone has ``cos(omega) <= 0``. The
+    near-Nyquist tone sits within two bins of Nyquist. Both kernel
+    families are checked. The Goertzel coefficient is rotated by
+    ``exp(-i omega (L-1))`` before it is compared with the direct sum.
     """
     oracle = _oracle()
     cases = (
@@ -115,6 +116,10 @@ def test_direct_dft_matches_production_coefficients():
         ("long_integer", 2048, 128.0),
         ("long_fractional", 2048, 128.5),
         ("long_near_zero", 2048, 0.2),
+        ("short_high", 32, 12.0),
+        ("short_near_nyquist", 32, 15.2),
+        ("long_high", 2048, 800.0),
+        ("long_near_nyquist", 2048, 1022.4),
     )
     orders = (-1, 0, 1, 2)
     saved = core._NUMBA_ENABLED
