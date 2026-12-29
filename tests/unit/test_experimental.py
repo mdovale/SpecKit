@@ -158,6 +158,26 @@ def test_fixed_targets_use_nearest_row_and_record_offset():
             )
 
 
+def test_distinct_targets_can_share_one_reported_row():
+    design = _design(None)
+    row = float(design.candidates[0].diagnostics.plan.f[1])
+    targets = (row, np.nextafter(row, np.inf))
+    choice = select_plan(design, targets, spectrum=_flat(1.0))
+    assert choice.scores[0].indices == (1, 1)
+    assert any("share a reported row" in message for message in choice.warnings)
+    with pytest.raises(ValueError, match="no feasible plan"):
+        select_plan(design, (np.nextafter(_BAND[0], 0.0),), spectrum=_flat(1.0))
+
+
+def test_rescaling_continuum_and_weights_preserves_relative_risk():
+    design = _design(None)
+    reference = select_plan(design, _TARGETS, spectrum=_flat(1.0))
+    scaled = select_plan(
+        design, _TARGETS, spectrum=_flat(1e-180), weights=[1e308] * len(_TARGETS)
+    )
+    assert scaled.scores[0].risk == pytest.approx(reference.scores[0].risk, rel=1e-13)
+
+
 def test_tiny_strain_relative_risk_stays_finite():
     """A 1e-21 continuum keeps finite positive predictions and risk."""
     rng = np.random.default_rng(20261228)

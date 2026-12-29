@@ -228,7 +228,9 @@ def select_plan(
     Every candidate is scored at the same target frequencies. The estimate
     used at a target is the nearest reported row, with no interpolation.
     A candidate is selectable only when it is design-feasible and every
-    target has a reported row within one local Fourier spacing.
+    target is in the design band and within one local Fourier spacing of
+    a reported row. Targets sharing a row keep their weights and produce
+    a warning. They do not provide separate measurements.
 
     Parameters
     ----------
@@ -325,6 +327,7 @@ def select_plan(
             "no feasible plan covers every target within one local Fourier spacing."
         )
     winner = min(selectable, key=_rank_key)
+    warning_list.extend(winner.warnings)
     sensitivity = None
     if model is not None:
         sensitivity = _block_sensitivity(
@@ -399,10 +402,11 @@ def _require_weights(weights: ArrayLike | None, n_targets: int) -> np.ndarray:
         raise ValueError(f"weights must have length {n_targets}, got {values.size}.")
     if not np.all(np.isfinite(values)) or np.any(values < 0.0):
         raise ValueError("weights must be finite and non-negative.")
-    total = float(np.sum(values))
-    if total <= 0.0:
+    largest = float(np.max(values))
+    if largest <= 0.0:
         raise ValueError("weights must sum to a positive value.")
-    return values / total
+    scaled = values / largest
+    return scaled / np.sum(scaled)
 
 
 def _require_source(
@@ -563,7 +567,10 @@ def _score_candidate(
         offset = float(frequencies[index] - target)
         indices.append(index)
         offsets.append(offset)
-        if abs(offset) > float(spacing[index]) + _EDGE_ATOL:
+        if plan.band is not None and not plan.band[0] <= target <= plan.band[1]:
+            missed = True
+            notes.append(f"Target {target:g} Hz lies outside the design band.")
+        elif abs(offset) > float(spacing[index]) + _EDGE_ATOL:
             missed = True
             notes.append(
                 f"Target {target:g} Hz has nearest row {frequencies[index]:g} Hz, "
@@ -580,6 +587,11 @@ def _score_candidate(
             feasible=False,
         )
 
+    if len(set(indices)) < len(indices):
+        notes.append(
+            "Several targets share a reported row. Their weights are retained, "
+            "but the estimates are not independent."
+        )
     analyzer = _analyzer_from_settings(n_samples, fs, candidate.settings)
     order = int(plan.order)
     rel_std = np.asarray(diagnostics.relative_psd_std, dtype=np.float64)
@@ -598,7 +610,11 @@ def _score_candidate(
         mean = continuum_mean + leakage
         truth = float(np.asarray(continuum(np.array([target]))).reshape(-1)[0])
         variance = float(rel_std[index] * continuum_mean) ** 2
-        risk = ((mean - truth) ** 2 + variance) / (truth * truth)
+        # Form the ratios before squaring. A small positive PSD can have
+        # a square below the floating-point range even for unit relative risk.
+        bias_ratio = (mean - truth) / truth
+        scatter_ratio = float(rel_std[index]) * (continuum_mean / truth)
+        risk = bias_ratio**2 + scatter_ratio**2
         predictions.append(
             TargetPrediction(
                 target=float(target),
