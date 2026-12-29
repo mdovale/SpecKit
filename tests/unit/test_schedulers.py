@@ -34,10 +34,23 @@
 # export authority as may be required before exporting such information to
 # foreign countries or providing access to foreign persons.
 #
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from speckit.schedulers import lpsd_plan, ltf_plan, new_ltf_plan, vectorized_ltf_plan
+from speckit.schedulers import (
+    _ltf_starts,
+    lpsd_plan,
+    ltf_plan,
+    new_ltf_plan,
+    vectorized_ltf_plan,
+)
+
+_SECTION5_FIXTURE = (
+    Path(__file__).resolve().parent / "data" / "s2_aei_tn_3052_section5.json"
+)
 
 # Define a standard set of parameters for scheduler tests
 SCHEDULER_PARAMS = {
@@ -201,3 +214,130 @@ def test_vectorized_ltf_documented_differences_from_ltf():
     assert int(np.sum(np.asarray(fixture["K"]) == 1)) == 3
     for left, right in zip(iterative["D"], fixture["D"]):
         assert _starts_equal(left, right)
+
+
+def _d3_starts(n_data: int, length: int, n_seg: int) -> list[int]:
+    """Integer starts from S2-AEI-TN-3052 Eqs. 16-18, in Python ints."""
+    if n_seg <= 1:
+        return [0]
+    span = int(n_data) - int(length)
+    denom = 2 * (n_seg - 1)
+    return [(2 * k * span + n_seg - 1) // denom for k in range(n_seg)]
+
+
+def test_ltf_plan_matches_section5_table_and_d3_starts():
+    """Lock the 2008 sample table: 159 lengths, counts, and every start.
+
+    The fixture stores the printed L, K, the starts shown in each row, and
+    the last printed start. D3 is the integer form of Eqs. 16-18. The last
+    start on every row is N - L.
+    """
+    fixture = json.loads(_SECTION5_FIXTURE.read_text())
+    params = fixture["params"]
+    plan = ltf_plan(**params)
+    n_data = int(params["N"])
+    assert fixture["n_rows"] == 159
+    assert plan["nf"] == 159
+    n_starts = 0
+    for row in fixture["rows"]:
+        j = int(row["j"])
+        length = int(row["L"])
+        n_seg = int(row["K"])
+        assert int(plan["L"][j]) == length
+        assert int(plan["K"][j]) == n_seg
+        starts = plan["D"][j]
+        assert isinstance(starts, list)
+        assert all(isinstance(value, int) for value in starts)
+        printed = list(row["printed_starts"])
+        assert starts[: len(printed)] == printed
+        assert starts[-1] == int(row["last_start"])
+        expected = _d3_starts(n_data, length, n_seg)
+        n_starts += len(expected)
+        assert starts == expected
+        assert starts[-1] == n_data - length
+        assert int(plan["navg"][j]) == n_seg
+        assert len(starts) == n_seg
+    assert n_starts == 2023138
+
+
+def test_lpsd_plan_is_ltf_with_unit_floors():
+    """``lpsd_plan`` is ``ltf_plan`` with ``bmin = 1`` and ``Lmin = 1``."""
+    params = {
+        "N": 1000000,
+        "fs": 10.0,
+        "olap": 0.75,
+        "bmin": 5.3,
+        "Lmin": 100,
+        "Jdes": 200,
+        "Kdes": 100,
+    }
+    lpsd = lpsd_plan(**params)
+    ltf = ltf_plan(**{**params, "bmin": 1.0, "Lmin": 1})
+    assert lpsd["nf"] == ltf["nf"]
+    assert np.array_equal(lpsd["f"], ltf["f"])
+    assert np.array_equal(lpsd["L"], ltf["L"])
+    assert np.array_equal(lpsd["K"], ltf["K"])
+    for left, right in zip(lpsd["D"], ltf["D"]):
+        assert _starts_equal(left, right)
+
+
+def test_vectorized_ltf_plan_section5_lengths_are_unchanged():
+    """The vectorized planner stays a separate choice from ``ltf_plan``.
+
+    On the Section 5 parameters it still returns 159 rows, and row 1 still
+    has L = 837247 rather than the printed LTF length 841270.
+    """
+    params = json.loads(_SECTION5_FIXTURE.read_text())["params"]
+    vectorized = vectorized_ltf_plan(**params)
+    iterative = ltf_plan(**params)
+    assert vectorized["nf"] == iterative["nf"] == 159
+    assert int(vectorized["L"][1]) == 837247
+    assert int(iterative["L"][1]) == 841270
+    assert int(np.sum(vectorized["L"] != iterative["L"])) == 123
+    assert int(np.sum(vectorized["K"] != iterative["K"])) == 97
+
+
+def test_ltf_starts_overflow_fallback_matches_python_d3():
+    """Oversized ``k (N - L)`` products still match the Python D3 integers."""
+    n_data = 1 << 61
+    length = 1
+    n_seg = 9
+    span = n_data - length
+    assert (n_seg - 1) * span > np.iinfo(np.int64).max
+    starts = _ltf_starts(n_data, length, n_seg)
+    assert isinstance(starts, list)
+    assert starts[0] == 0
+    assert starts[-1] == span
+    probes = (0, 1, 2, n_seg // 2, n_seg - 2, n_seg - 1)
+    denom = 2 * (n_seg - 1)
+    for k in probes:
+        expected = (2 * k * span + n_seg - 1) // denom
+        assert starts[k] == expected
+
+
+def test_ltf_plan_extreme_overlaps_keep_one_k_and_d3_starts():
+    """Overlap 0 and overlap near 1 still use one K for starts and navg."""
+    base = {
+        "N": 4096,
+        "fs": 16.0,
+        "bmin": 1.0,
+        "Lmin": 16,
+        "Jdes": 32,
+        "Kdes": 8,
+    }
+    for olap in (0.0, 0.99, 0.999):
+        plan = ltf_plan(**base, olap=olap)
+        assert plan["nf"] > 0
+        assert np.array_equal(plan["K"], plan["navg"])
+        n_data = int(base["N"])
+        for j in range(plan["nf"]):
+            n_seg = int(plan["K"][j])
+            length = int(plan["L"][j])
+            starts = plan["D"][j]
+            assert isinstance(starts, list)
+            assert len(starts) == n_seg
+            assert starts == _d3_starts(n_data, length, n_seg)
+            assert starts[0] == 0
+            assert starts[-1] == n_data - length
+            if n_seg == 1:
+                assert length == n_data
