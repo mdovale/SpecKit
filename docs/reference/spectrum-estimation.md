@@ -36,8 +36,9 @@ must be a positive finite float.
 
 Defaults on `SpectrumAnalyzer`: `olap="default"`, `bmin=1`, `Lmin=1`,
 `Jdes=500`, `Kdes=100`, `order=0`, `psll=200`, `win=numpy.kaiser`,
-`scheduler="vectorized_ltf"`, `band=None`, `force_target_nf=False`,
-`missing="raise"`.
+`scheduler="ltf"`, `band=None`, `force_target_nf=False`,
+`missing="raise"`. Pass `scheduler="vectorized_ltf"` to keep the 1.1.0
+logarithmic-grid plan.
 
 `order` selects the segment detrend: `-1` window only, `0` mean removal,
 `1` linear, `2` quadratic. `band=(f_min, f_max)` keeps plan frequencies inside
@@ -52,9 +53,18 @@ On a cross result, `psd`, `asd`, `asd_dev` and `asd_emp_dev` are `None`.
 this analyzer builds. Analytic and empirical errors do not divide by `navg`.
 They divide by `n_d = nu / 2`, where `nu` is the overlap-corrected degrees of
 freedom from [bin-statistics.md](bin-statistics.md). With no overlap,
-`nu = 2 * navg` and `n_d = navg`. `gxx_interval(conf)` is the pointwise
-chi-square interval on `Gxx` under that same `nu`. The assumptions and the
-coverage claim are in [spectral-contract.md](spectral-contract.md).
+`nu = 2 * navg` and `n_d = navg`. `gxx_interval(conf)` defaults to
+`method="plan"` and `target="measured"`. That path inverts the white-noise
+law of the analysis taps and returns bounds on the measured mean.
+`method="overlap"` keeps the 1.1.0 chi-square interval on `Gxx` under
+`nu`. `target="white"` divides either pair of bounds by the white gain
+`g`. The assumptions and the coverage claim are in
+[spectral-contract.md](spectral-contract.md).
+
+`diagnose_plan()` reports `window_half_width`, the first-null half-width
+of the plan window in bins, and `below_half_width` for rows whose
+fractional bin `b` is below that width. The scheduler default stays
+`bmin = 1`.
 
 `get_measurement` interpolates with `numpy.interp`, component-wise for complex
 values, and clamps outside the tabulated frequencies. `get_rms` is auto-only
@@ -238,7 +248,7 @@ realizations measured the phase and `|H|` scatter at 0.97–1.03 of the
 - `docs/handoffs/20261024_overlap-independent-segments.md` — errors divided
   by the overlapped segment count. They now use `n_d = nu / 2`. Resolved.
 - `docs/handoffs/20261024_overlap-degrees-of-freedom.md` — the same `nu`.
-  The chi-square interval on `Gxx` is still open.
+  `method="overlap"` is the chi-square interval on that `nu`.
 - `docs/handoffs/20261024_gyysx-residual.md` — the former `GyySx` expansion.
   Resolved.
 - `docs/handoffs/20261024_csd-convention-vs-scipy.md` — `Gxy = X * conj(Y)`

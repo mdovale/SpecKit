@@ -22,8 +22,8 @@ its plan (`SpectralPlan`), a finite plan search (`design_spectrum`),
 one bin's response (`BinResponse`), and
 reductions of the same WOSA spectral matrix (`spectral_matrix`,
 `residual_spectrum`, `whitening_matrix`, `shrunk_matrix`,
-`partial_coherence`). `SpectrumAnalyzer` keeps `vectorized_ltf_plan`. The
-decision is in `docs/handoffs/20261212_narrow-2.0-claim.md`.
+`partial_coherence`). `SpectrumAnalyzer` defaults to `ltf_plan`.
+`vectorized_ltf_plan` remains a separate scheduler name.
 
 Out: any estimate that replaces that mean. The single-length search in
 `speckit/plan_risk.py`, the power-law fit in `speckit/debias.py`, the DPSS
@@ -118,16 +118,17 @@ of that Vandermonde (`speckit.core._build_Q`). The same projection is what
 
 ## Scheduler
 
-`SpectrumAnalyzer` defaults to `vectorized_ltf_plan`. The same compromise is
-implemented by `ltf_plan`, which walks one frequency at a time. The
-vectorized plan evaluates it on a logarithmic grid of `10 * Jdes` points and
-then steps by the resolution it looks up. Lengths on that path use
-`numpy.round`. `ltf_plan` uses a half-up rounder. The two plans both satisfy
-`r L = fs` and `f[j+1] - f[j] = r[j]` to roundoff. They do not return the
-same `L` on every bin. The measured differences are in
-[frequency-scheduling.md](frequency-scheduling.md).
+`SpectrumAnalyzer` defaults to `ltf_plan`, the 2008 LTF recurrence that
+walks one frequency at a time. Starts on that path follow
+`q[k] = (2k(N-L)+K-1) // (2(K-1))` for `K > 1`, and `q[0] = 0` otherwise.
+`vectorized_ltf_plan` evaluates the same compromise on a logarithmic grid
+of `10 * Jdes` points and then steps by the resolution it looks up.
+Lengths on that path use `numpy.round`. `ltf_plan` uses a half-up
+rounder. The two plans both satisfy `r L = fs` and `f[j+1] - f[j] = r[j]`
+to roundoff. They do not return the same `L` on every bin. The measured
+differences are in [frequency-scheduling.md](frequency-scheduling.md).
 
-`vectorized_ltf_plan` remains the rule of thumb described above.
+`vectorized_ltf_plan` remains available as `scheduler="vectorized_ltf"`.
 The [measurement design guide](measurement-design.md) explains how
 `SpectrumAnalyzer.diagnose_plan()` checks the realized measurements and
 `design_spectrum()` ranks feasible candidates by segment-samples.
@@ -140,19 +141,19 @@ from the DFT of the analysis tap, at `order=-1` or `order=0`, and its
 variance from the overlap degrees of freedom of the raw window. The
 search then tries one Hann length, at `order=-1`, whose sample count
 stays within 5% of a Hann plan with overlap 0.5, `Jdes = 48`, and
-`Kdes = 40`. `SpectrumAnalyzer` keeps `vectorized_ltf_plan`. On the
+`Kdes = 40`. `SpectrumAnalyzer` defaults to `ltf_plan`. On the
 2–8 Hz pink example the single length has the higher average risk.
 The numbers are in `docs/handoffs/20261025_response-scheduler.md`.
 
 The plan users get has also been scored on that loss. It uses the Kaiser
 window (`psll = 200`), `order=0`, overlap 0.7658, `Jdes = 500`, and
 `Kdes = 100`. On the 8–64 Hz white band (`fs = 256`, `N = 256 * 200`)
-the mean risk is `2.057e-7` over 102 rows at 22088401 segment-samples.
+the mean risk is `2.061e-7` over 102 rows at 22085609 segment-samples.
 The frozen Hann plan has `3.501e-8` at 921067. On the 2–8 Hz pink band
-(`fs = 256`, `N = 2**16`) the mean risk is `4.195e-3` over 60 rows at
-16259307 segment-samples, against the Hann `1.292e-3` at 784599. Almost
+(`fs = 256`, `N = 2**16`) the mean risk is `4.209e-3` over 60 rows at
+16253495 segment-samples, against the Hann `1.292e-3` at 784599. Almost
 all of the default-plan pink risk is variance: the squared bias is
-`2.7e-7`, and `nu` runs from 118 to 321. For the half-bin cosine near
+`2.7e-7`, and `nu` runs from 118 to 320. For the half-bin cosine near
 8 Hz (`fs = 64`, `N = 64 * 32`), the bin has `L = 221`, and the squared
 leaked level in the next bin is `0.298` at 15912 segment-samples. The
 Hann value is `1.79e-2` at 8136. That cosine sits inside the Kaiser
@@ -246,16 +247,16 @@ scale of `Gxx`, and it takes no spectrum callable. It was scored against
 `Kdes = 100`. Both levels read the same rows. The error of each level is
 the band mean of `(level - G)**2`.
 
-- White 8–64 Hz, `fs = 256`, `N = 256 * 200`, 102 rows, 22088401
-  segment-samples. On seed 20261212 the DPSS error is `2.713e-7` and the
-  Kaiser error is `2.373e-7`.
+- White 8–64 Hz, `fs = 256`, `N = 256 * 200`, 102 rows, 22085609
+  segment-samples. On seed 20261212 the DPSS error is `2.707e-7` and the
+  Kaiser error is `2.509e-7`.
 - Pink 2–8 Hz, `G = 2/max(f, 0.2)`, `fs = 256`, `N = 2**16`, 60 rows,
-  16259307 segment-samples. On seed 20261212 the errors are `5.222e-3`
-  (DPSS) and `5.948e-3` (Kaiser).
-- Over seeds 0 to 49, the mean errors are `2.141e-7` against `2.046e-7`
-  on white, a ratio of 1.047, with DPSS lower on 12 seeds. On pink they
-  are `4.564e-3` against `4.522e-3`, a ratio of 1.009, with DPSS lower
-  on 24 seeds. The single-seed pink ordering is therefore not a win.
+  16253495 segment-samples. On seed 20261212 the errors are `5.270e-3`
+  (DPSS) and `5.940e-3` (Kaiser).
+- Over seeds 0 to 49, the mean errors are `2.139e-7` against `2.066e-7`
+  on white, a ratio of 1.035, with DPSS lower on 14 seeds. On pink they
+  are `4.568e-3` against `4.509e-3`, a ratio of 1.013, with DPSS lower
+  on 23 seeds. The single-seed pink ordering is therefore not a win.
 - A unit cosine half a bin above the default-plan bin nearest 8 Hz
   (`fs = 64`, `N = 64 * 32`, `L = 221`). The next row has `L = 217` and
   37 segments, 8029 segment-samples. Its squared Kaiser `Gxx` is `0.289`,
@@ -289,8 +290,9 @@ Entry `[j, a, b]` is `2 * mean(z_a * conj(z_b)) / (fs * S2)`. For one
 channel the diagonal is that call's `Gxx`. For two channels `[j, 0, 1]`
 is that call's `Gxy`. Three or more channels, shaped `(n_chan, n_time)`,
 share one plan. Their matrix is the mean of the
-`segment_coefficients` outer products. On the 1.0.3 lock the `Gxx` and
-`Gxy` hashes are unchanged. Three copies of one series give a rank-1
+`segment_coefficients` outer products. On the default-plan lock the
+`Gxx` and `Gxy` hashes match the estimator-contract arrays. Three copies
+of one series give a rank-1
 matrix. The attribute `G` is still `Gxx` or `None`. The comparison is in
 `docs/handoffs/20261211d_shared-spectral-matrix.md`.
 
@@ -315,29 +317,29 @@ distance is smaller than every other prediction's distance by more than
 
 On the well-conditioned model, seeds `1000` to `1059`, the mean of that
 uncorrected residual divided by `2 / fs` is `0.274` at row 2 (`K = 3`),
-`0.915` at row 12 (`K = 17`), and `1.005` at row 40 (`K = 511`). The
+`0.915` at row 12 (`K = 17`), and `1.004` at row 40 (`K = 497`). The
 predictions are `1`, `1 - q / K`, and `1 - q / (nu / 2)`, with `q = 2`.
-At row 2 the uncorrected `1` is 20.9 SE from the mean and is rejected.
+At row 2 the uncorrected `1` is 20.8 SE from the mean and is rejected.
 The residual there is low by a factor of about 3.6. The two finite-`K`
-predictions are 1.7 and 0.5 SE away and are not separated from each
+predictions are 1.7 and 0.4 SE away and are not separated from each
 other. Rows 12 and 40 reject none; at row 12 the `1` is 2.9 SE away. No
 row selects a prediction. `residual_spectrum` is not multiplied by a
 factor. The comparison is in `docs/handoffs/20261211g_residual-bias.md`.
 
 On those same records the sample variance of the ratio, with divisor
-`59`, is `0.072630` at row 2, `0.052506` at row 12, and `0.002162` at
+`59`, is `0.073021` at row 2, `0.052484` at row 12, and `0.002270` at
 row 40. The predictions are `2 / nu`, `(K - q) / K**2`, and
-`(nu / 2 - q) / (nu / 2)**2`. At row 2 the uncorrected `2 / nu = 0.355`
-is 12.5 SE from the variance and is rejected. The other two are 1.7 and
+`(nu / 2 - q) / (nu / 2)**2`. At row 2 the uncorrected `2 / nu = 0.356`
+is 12.4 SE from the variance and is rejected. The other two are 1.7 and
 1.3 SE away. Rows 12 and 40 reject none. No row selects a prediction.
 `residual_spectrum` is still the uncorrected complement. The comparison
 is in `docs/handoffs/20261211j_residual-variance.md`.
 
 On those same records the coverage of `2 / fs` by a 0.95 chi-square
-interval is `32/60`, `56/60`, and `57/60` at row 2 for degrees of
+interval is `32/60`, `56/60`, and `56/60` at row 2 for degrees of
 freedom `nu`, `2(K - q)`, and `nu - 2q`. At row 12 the coverages are
-`55/60`, `55/60`, and `56/60`. At row 40 they are `57/60`, `56/60`,
-and `57/60`. SE is the nominal binomial value
+`55/60`, `55/60`, and `56/60`. At row 40 they are `59/60`, `56/60`,
+and `56/60`. SE is the nominal binomial value
 `sqrt(0.95 * 0.05 / 60) = 0.0281`. At row 2 the `nu` interval is
 14.8 SE low and is rejected. Rows 12 and 40 reject none. No row
 selects an interval. `residual_spectrum` is still the uncorrected
@@ -425,8 +427,8 @@ overlap degrees of freedom are not substituted: `nu / 2` would be a
 different estimator, and it has not been compared with the raw inverse.
 On the notebook series (three independent channels, `N = 4096`,
 `fs = 200`, `Jdes = 64`, `Kdes = 20`, `order=-1`, overlap 0.7658), 46 of
-47 rows overlap, and `(K, nu / 2)` is `(3, 2.815)` on row 2, `(17, 15.32)`
-on row 12, and `(511, 458.0)` on row 40. The record is
+47 rows overlap, and `(K, nu / 2)` is `(3, 2.812)` on row 2, `(17, 15.29)`
+on row 12, and `(497, 444.2)` on row 40. The record is
 `docs/handoffs/20261212f_partial-coherence-count.md`.
 
 `residual_spectrum`, `whitening_matrix`, and `partial_coherence` raise
@@ -436,7 +438,7 @@ behavior over a NaN on the failing row.
 On the GRACE Follow-On LRI record `notebooks/data.mat`, array
 `RawPhase[:, 0]`, `N = 8273972` and `fs = 9.664`. The median one-sided
 ASD on 1–3 Hz, 119 bins, is `0.166543` for the rectangular window,
-`1.81131e-05` for Hann, `1.99795e-10` for the default Kaiser window,
+`1.81131e-05` for Hann, `1.99795e-10` for the Kaiser window,
 and `1.78007e-10` for `HFT248D`. The rectangular median is `9.356e8`
 times the `HFT248D` median, and the Hann median is `101755` times it.
 Kaiser and `HFT248D` differ by a factor of `1.1224`. The rectangular
@@ -480,7 +482,26 @@ empirical errors divide by `n_d = nu / 2`. The formula assumes a Gaussian
 process whose spectrum is flat across the window, ignores the detrend, and
 drops the pseudo-covariance that matters at DC and Nyquist.
 
-`SpectrumResult.gxx_interval(conf)` inverts that model. With
+`SpectrumResult.gxx_interval(conf, *, method="plan", target="measured")`
+defaults to the plan law. For real white noise the measured density
+relative to the interior level is a weighted sum of chi-square
+variables. The gain `g` is the mean of that law. Equal-tailed quantiles
+`q_low` and `q_high` of `Gxx` divided by the measured mean come from
+the analysis taps, the detrend, and the integer starts. The measured-mean
+bounds are `Gxx / q_high` and `Gxx / q_low`. `target="white"` divides
+those bounds by `g`.
+
+For real Gaussian white noise, stack the real and imaginary parts of
+the placed taps as the rows of `A`. Let `λ` be the eigenvalues of
+`A Aᵀ / (K S2)`. Then `g = sum(λ)` and the variance of `Gxx / G0` is
+`2 sum(λ²)`, where `G0` is the interior one-sided white level. Matching
+the variance of a scaled chi-square gives `ν* = g² / sum(λ²)`.
+When `K ≤ 256` and either `K ≤ 4` or `|ν* − ν| > 0.02 ν`, the plan
+method inverts the weighted law numerically. Otherwise it approximates
+`Gxx / (g G0)` by `χ²(ν*) / ν*`. The cutoff limits the size of the
+eigenvalue problem. It does not bound the approximation error.
+
+`method="overlap"` keeps the 1.1.0 chi-square interval. With
 `alpha = 1 - conf`,
 
 ```
@@ -488,19 +509,23 @@ G_low  = nu * Gxx / chi2.ppf(1 - alpha/2, nu)
 G_high = nu * Gxx / chi2.ppf(alpha/2, nu)
 ```
 
-`nu` is unrounded. The interval is pointwise. It does not say that a
-fraction `conf` of the bins on one spectrum fall inside it together, because
-neighboring bins share samples. `Gxx_dev = Gxx * sqrt(2 / nu)` is the
-plug-in standard deviation under the same model, not this interval.
+`nu` is unrounded. `target="white"` again divides by `g`. The interval
+is pointwise. It does not say that a fraction `conf` of the bins on one
+spectrum fall inside it together, because neighboring bins share samples.
+`Gxx_dev = Gxx * sqrt(2 / nu)` is the plug-in standard deviation under
+the overlap model, not this interval.
 
 `M2` is the mean squared distance of the per-segment cross-spectrum from its
 mean. `*_emp_*` divides that scatter by `nu / 2`. It is not an
 assumption-free uncertainty of the mean.
 
-The coverage claim for `gxx_interval` is the Monte Carlo in
-`tests/integration/test_estimator_contract.py`: Hann window, `order=-1`, no
-overlap, one interior bin, white Gaussian noise. Detrended bins, colored
-spectra, DC, and Nyquist are outside that claim.
+The coverage claim for the default plan interval is the Monte Carlo in
+`tests/integration/test_gxx_plan_interval.py`: default Kaiser plan,
+`N = 4096`, `fs = 200` Hz, 4000 white Gaussian records, rows 0, 144, and
+145. Measured-mean coverage on those rows is `0.9497`, `0.9470`, and
+`0.9470`. The interior Hann check in
+`tests/integration/test_estimator_contract.py` remains. Colored spectra
+are outside that claim.
 
 ## What this contract does not claim
 
@@ -520,17 +545,20 @@ spectra, DC, and Nyquist are outside that claim.
   `gxx_interval` covers `Gxx` only. The evidence is the 60-seed study
   above (seeds `1000` to `1059`, `q = 2`). The 0.95 chi-square
   coverages of `2 / fs` for degrees of freedom `nu`, `2(K - q)`, and
-  `nu - 2q` are `32/60`, `56/60`, and `57/60` at row 2 (`K = 3`),
-  `55/60`, `55/60`, and `56/60` at row 12 (`K = 17`), and `57/60`,
-  `56/60`, and `57/60` at row 40 (`K = 511`). Row 2 rejects the `nu`
+  `nu - 2q` are `32/60`, `56/60`, and `56/60` at row 2 (`K = 3`),
+  `55/60`, `55/60`, and `56/60` at row 12 (`K = 17`), and `59/60`,
+  `56/60`, and `56/60` at row 40 (`K = 497`). Row 2 rejects the `nu`
   interval. No row separates the other two rules, so none is selected.
 - That `vectorized_ltf_plan` optimizes a declared risk.
 
 ## Numerical checks
 
-- `tests/integration/test_estimator_contract.py` locks the 1.0.3 `Gxx`,
-  `Gxy`, `nu`, and plan arrays for a seeded series at every detrend order,
-  and checks the missing-sample policy and the interval coverage.
+- `tests/integration/test_estimator_contract.py` locks the default-plan
+  `Gxx`, `Gxy`, `nu`, and plan arrays for a seeded series at every
+  detrend order, and checks the missing-sample policy and the overlap
+  interval. `Gxx` and `Gxy` bytes include the Reinsch kernels.
+  `tests/integration/test_gxx_plan_interval.py` checks the default
+  `ltf` plan, both interval methods, both targets, and edge coverage.
 - `tests/unit/test_direct_dft.py` compares both kernel families with
   `tests/direct_dft_oracle.py`. The absolute tolerance is
   `8 * L * eps * sum(|y_windowed|)` on the Fourier coefficient.
@@ -624,7 +652,7 @@ spectra, DC, and Nyquist are outside that claim.
 - `speckit/plan.py` — `SpectralPlan`
 - `speckit/response.py` — `BinResponse`
 - `speckit/core.py` — kernels, `_overlap_dof`, `segment_coefficients`
-- `speckit/schedulers.py` — `vectorized_ltf_plan`, `ltf_plan`
+- `speckit/schedulers.py` — `ltf_plan`, `vectorized_ltf_plan`
 - `speckit/plan_risk.py` — predicted row risk; not a scheduler name
 - `speckit/debias.py` — `fit_band`, a model check that needs the true spectrum; not on `import speckit`
 - `speckit/multitaper.py` — DPSS average on a fixed plan, as an expected risk and on measured segments; the public mean stays the Kaiser WOSA mean; not imported by `speckit`

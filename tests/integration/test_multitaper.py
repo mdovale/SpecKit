@@ -68,7 +68,7 @@ from speckit.multitaper import (
     score_multitaper,
 )
 from speckit.plan_risk import leaked_density, score_band
-from speckit.schedulers import vectorized_ltf_plan
+from speckit.schedulers import ltf_plan, vectorized_ltf_plan
 from speckit.utils import kaiser_alpha, kaiser_rov
 
 _SCHEDULER = {
@@ -101,13 +101,11 @@ def _default_kaiser(length: int) -> np.ndarray:
 def _default_plan(n: int, fs: float) -> dict:
     """The plan ``compute_spectrum`` uses with no options.
 
-    ``vectorized_ltf_plan`` at ``Jdes = 500``, ``Kdes = 100``, ``bmin = 1``,
+    ``ltf_plan`` at ``Jdes = 500``, ``Kdes = 100``, ``bmin = 1``,
     ``Lmin = 1``, and overlap ``kaiser_rov(kaiser_alpha(200))``, about 0.7658.
     """
     olap = kaiser_rov(kaiser_alpha(200))
-    return vectorized_ltf_plan(
-        N=n, fs=fs, olap=olap, bmin=1.0, Lmin=1, Jdes=500, Kdes=100
-    )
+    return ltf_plan(N=n, fs=fs, olap=olap, bmin=1.0, Lmin=1, Jdes=500, Kdes=100)
 
 
 def _gaussian_series(spectrum, n: int, fs: float, seed: int) -> np.ndarray:
@@ -249,47 +247,47 @@ def test_default_plan_white_samples():
 
     Unit-variance Gaussian noise, so ``G = 2/fs``. The default plan has
     overlap 0.7658, ``order = 0``, ``Jdes = 500``, and ``Kdes = 100``.
-    Both levels read the same 102 rows and 22088401 segment-samples. The
-    DPSS band error is ``2.713e-7``, above the Kaiser ``2.373e-7``.
+    Both levels read the same 102 rows and 22085609 segment-samples. The
+    DPSS band error is ``2.707e-7``, above the Kaiser ``2.509e-7``.
     """
     fs = 256.0
     level = 2.0 / fs
     series = np.random.default_rng(20261212).standard_normal(256 * 200)
     band, dpss_error, kaiser_error = _sample_errors(series, fs, _flat(level), 8.0, 64.0)
     assert band.n_bins == 102
-    assert band.segment_samples == 22088401
+    assert band.segment_samples == 22085609
     assert dpss_error > kaiser_error
-    assert dpss_error == pytest.approx(2.7131633931620214e-7, rel=1e-9)
-    assert kaiser_error == pytest.approx(2.372941155611531e-7, rel=1e-9)
+    assert dpss_error == pytest.approx(2.706878256766616e-7, rel=1e-9)
+    assert kaiser_error == pytest.approx(2.509126926891045e-7, rel=1e-9)
 
 
 def test_default_plan_pink_samples():
     """Pink band 2–8 Hz, ``fs = 256``, ``N = 2**16``, ``G = 2/max(f, 0.2)``.
 
-    Seed 20261212, the default plan, 60 rows, 16259307 segment-samples.
-    On this seed the DPSS band error ``5.222e-3`` is below the Kaiser
-    ``5.948e-3``. Over seeds 0 to 49 it is lower on 24 seeds and higher
+    Seed 20261212, the default plan, 60 rows, 16253495 segment-samples.
+    On this seed the DPSS band error ``5.270e-3`` is below the Kaiser
+    ``5.940e-3``. Over seeds 0 to 49 it is lower on 23 seeds and higher
     on average, so this seed is not a win.
     """
     fs = 256.0
     series = _gaussian_series(_pink, 2**16, fs, 20261212)
     band, dpss_error, kaiser_error = _sample_errors(series, fs, _pink, 2.0, 8.0)
     assert band.n_bins == 60
-    assert band.segment_samples == 16259307
+    assert band.segment_samples == 16253495
     assert dpss_error < kaiser_error
-    assert dpss_error == pytest.approx(5.221768602067284e-3, rel=1e-9)
-    assert kaiser_error == pytest.approx(5.947872993467955e-3, rel=1e-9)
+    assert dpss_error == pytest.approx(5.269929596642848e-3, rel=1e-9)
+    assert kaiser_error == pytest.approx(5.939526062137214e-3, rel=1e-9)
 
 
 @pytest.mark.slow
 def test_default_plan_errors_over_fifty_seeds():
     """Seeds 0 to 49 of the white and pink series on the default plan.
 
-    The white mean band errors are ``2.141e-7`` (DPSS) and ``2.046e-7``
-    (Kaiser), a ratio of 1.047, and DPSS is lower on 12 seeds. The pink
-    means are ``4.564e-3`` and ``4.522e-3``, a ratio of 1.009, and DPSS is
-    lower on 24 seeds. The Kaiser white mean is near the predicted
-    default-plan risk ``2.057e-7`` in ``test_response_scheduler.py``.
+    The white mean band errors are ``2.139e-7`` (DPSS) and ``2.066e-7``
+    (Kaiser), a ratio of 1.035, and DPSS is lower on 14 seeds. The pink
+    means are ``4.568e-3`` and ``4.509e-3``, a ratio of 1.013, and DPSS is
+    lower on 23 seeds. The Kaiser white mean is near the predicted
+    default-plan risk ``2.061e-7`` in ``test_response_scheduler.py``.
     """
     fs = 256.0
     cases = (
@@ -297,8 +295,8 @@ def test_default_plan_errors_over_fifty_seeds():
         ("pink", 2**16, 2.0, 8.0, _pink),
     )
     expected = {
-        "white": (2.141459625947106e-7, 2.0460139676576869e-7, 12),
-        "pink": (4.564114806922732e-3, 4.521621051497184e-3, 24),
+        "white": (2.1388168577501e-7, 2.0662566580718308e-7, 14),
+        "pink": (4.567960006216118e-3, 4.508754180095273e-3, 23),
     }
     for name, n, f_min, f_max, spectrum in cases:
         dpss_errors = np.empty(50)
@@ -349,8 +347,8 @@ def test_default_plan_half_bin_tone_samples():
     assert len(plan["D"][index + 1]) == 37
     assert band.segment_samples == 8029
     kaiser = float(result.Gxx[index + 1])
-    assert kaiser**2 == pytest.approx(0.2894609875910895, rel=1e-9)
-    assert float(band.level[0]) ** 2 == pytest.approx(0.22339715971674912, rel=1e-9)
+    assert kaiser**2 == pytest.approx(0.28946098759114386, rel=1e-9)
+    assert float(band.level[0]) ** 2 == pytest.approx(0.22343919904681783, rel=1e-9)
 
 
 def test_package_leaves_the_multitaper_unexported():

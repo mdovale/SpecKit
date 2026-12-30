@@ -55,11 +55,11 @@ from tests.integration.residual_study import (
     selected,
 )
 
-_SEGMENT_DOF = {2: 2.0, 12: 30.0, 40: 1018.0}
+_SEGMENT_DOF = {2: 2.0, 12: 30.0, 40: 990.0}
 _OVERLAP_DOF = {
-    2: 1.63060619547261,
-    12: 26.64851787743483,
-    40: 912.0976075212957,
+    2: 1.6234779039427973,
+    12: 26.57124341912519,
+    40: 884.3936964941496,
 }
 _ALPHA = 0.05
 _NOMINAL = 0.95
@@ -89,7 +89,7 @@ def _bounds(residual: np.ndarray, k: float, nu: float) -> dict:
 def test_sixty_seed_coverages_reject_the_nu_interval_at_row_2(residual_study):
     """Rows 2, 12, and 40 of the well-conditioned model.
 
-    The three-digit means are ``0.274``, ``0.915``, and ``1.005``.
+    The three-digit means are ``0.274``, ``0.915``, and ``1.004``.
     Coverage is the fraction of the 60 records whose 0.95 interval
     contains ``2 / fs``. SE is the nominal binomial standard error,
     ``sqrt(0.95 * 0.05 / 60) = 0.0281``. On each row the test does two

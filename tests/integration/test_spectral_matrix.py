@@ -48,7 +48,7 @@ from numpy import kaiser as np_kaiser
 
 import speckit
 from speckit.analysis import compute_spectrum
-from speckit.core import segment_coefficients
+from speckit.core import _NUMBA_ENABLED, segment_coefficients
 from speckit.matrix import spectral_matrix
 from speckit.utils import kaiser_alpha
 from tests.integration.test_estimator_contract import (
@@ -62,7 +62,7 @@ from tests.unit.test_spectral_matrix import _assert_hermitian_and_floor
 _FS = 200.0
 _JDES = 64
 _KDES = 20
-_NU_NOW = "f87d6588396c8ea3"
+_NU_NOW = "34996ae510a9f291" if _NUMBA_ENABLED else "5005a59bc1fe627a"
 
 
 def _third_channel(length: int) -> np.ndarray:
@@ -83,7 +83,7 @@ def test_lock_hashes_match_the_pair_slice():
 
     The 1-channel diagonal hashes as ``Gxx``. The 2-channel entry
     ``(0, 1)`` hashes as ``Gxy``. The plan still has 47 frequencies.
-    ``nu`` is still ``f87d6588396c8ea3``.
+    ``nu`` follows the active kernel backend.
     """
     channel, pair = _locked_series()
     for order, gxx_sha in _GXX_SHA.items():

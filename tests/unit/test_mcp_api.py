@@ -109,7 +109,7 @@ def test_plan_matches_spectral_plan(white, tmp_path):
         assert payload[key] == float(facts[key])
     expected_work = int((white["plan"].L.astype(object) * white["plan"].K).sum())
     assert payload["work"] == expected_work
-    assert payload["work"] == 67821955
+    assert payload["work"] == 67811871
     assert payload["nf"] == 255
     assert payload["L_min"] == 97
     assert payload["L_max"] == 65536

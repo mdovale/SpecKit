@@ -212,7 +212,7 @@ def test_counts_are_the_overlapped_segment_counts():
     segments. The paper's ``K`` counts independent replicates, which an
     overlapped row is not. On every overlapped row ``nu / 2`` is a
     different, smaller number, for example ``(K, nu / 2)`` is
-    ``(3, 2.8153)``, ``(17, 15.3243)``, and ``(511, 458.0488)`` on rows 2,
+    ``(3, 2.8117)``, ``(17, 15.2856)``, and ``(497, 444.1968)`` on rows 2,
     12, and 40. The notebook passes ``result.K``. A failure here means a
     caller switched to another count. Do not adopt ``nu / 2`` to fix it.
     """
@@ -237,8 +237,8 @@ def test_counts_are_the_overlapped_segment_counts():
     assert int(np.count_nonzero(overlapped)) == 46
     assert np.all(half_nu[overlapped] < counts[overlapped])
     assert not np.array_equal(counts, half_nu)
-    pairs = {2: 2.815303097736305, 12: 15.324258938717415, 40: 458.04880376064785}
-    expected_counts = {2: 3, 12: 17, 40: 511}
+    pairs = {2: 2.8117389519713987, 12: 15.285621709562594, 40: 444.1968482470748}
+    expected_counts = {2: 3, 12: 17, 40: 497}
     for row, value in pairs.items():
         assert int(counts[row]) == expected_counts[row]
         assert half_nu[row] == pytest.approx(value, rel=1e-12)

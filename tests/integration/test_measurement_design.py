@@ -50,7 +50,7 @@ from speckit.experimental import fit_pilot, select_plan
 _FS = 200.0
 _N = 4096
 _SEED = 2026122819
-_DEFAULT_DIGEST = "f2f522c887052ee10bc5dc2c3491d1300662633f823b4a46e8973129456a25c5"
+_DEFAULT_DIGEST = "cfde309394a56f3a25827406c53e52f7ce1a6d2ac1a7c005b7e5b5f22c182951"
 _DEFAULT = {
     "olap": "default",
     "bmin": 1.0,

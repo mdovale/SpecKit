@@ -22,7 +22,7 @@ fine Fourier spacing at low frequencies. At high frequencies shorter
 segments leave more periodograms to average. The default logarithmic
 schedule is a compromise between these two aims.
 
-### Choosing a measurement (development version)
+### Choosing a measurement
 
 What if you need 0.5 Hz spacing and 10% relative PSD scatter near 20 Hz?
 With 4096 samples at 200 Hz and the default overlap, that spacing requires
@@ -53,7 +53,8 @@ real Gaussian white noise. They do not bound leakage from spectral lines.
 The [design guide](docs/reference/measurement-design.md) and
 [worked notebook](notebooks/1.19_measurement-design.ipynb) cover the five
 controls and the separate **experimental** pilot-based comparison.
-These additions are not in the 1.1.0 release.
+`diagnose_plan()` also reports the window first-null half-width. The
+scheduler default `bmin` stays 1.
 
 ---
 
@@ -210,26 +211,26 @@ two-sided. The curve on screen is one-sided.
 plan: L = segment length in samples, K = segments averaged
    65536 |⠉⠉⠉⠉⠉⠉⠒⠒⠒⠒⠒⠒⠢⠤⠤⠤⠤⣀⣀⣀⣀                                                 
    10000 |                     ⠉⠉⠉⠉⠑⠒⠒⠒⠒⠢⠤⠤⠤⠤⣀⣀⣀⣀⡀                              
-         |                                       ⠈⠉⠉⠉⠉⠓⠒⠒⠦⠤⢤⣀⣀⡀        ⣀⣀⣠⠤⠴⠒⠒ K
-    1000 |                                                    ⣉⣉⡷⠶⠶⠶⠶⣉⣉⡁        
+         |                                       ⠈⠉⠉⠉⠉⠓⠒⠒⠢⠤⢤⣀⣀⡀        ⣀⣀⣠⠤⠴⠒⠒ K
+    1000 |                                                    ⣉⣉⡷⠶⠶⠶⠶⣍⣉⡁
      100 |                                        ⣀⣀⣀⣀⡠⠤⠤⠔⠒⠚⠉⠉         ⠈⠉⠙⠒⠒⠤⠤ L
          |                       ⢀⣀⣀⣀⠤⠤⠤⠤⠖⠒⠒⠒⠊⠉⠉⠉⠉                              
       10 |           ⣀⣀⣀⠤⠤⠤⠒⠒⠒⠊⠉⠉⠁                                              
        1 |⣀⣀⣀⣀⣀⡠⠔⠒⠊⠉⠉                                                           
          +--------------------------------------------------------------------  
                     0.001           0.01           0.1             1          Hz
-nf=255  f=[0.000152588, 4.92668] Hz  L=[97, 65536]  K median=203
-K=1 bins=2  L at bound=2  overlap=[0, 0.77201]
-window=kaiser psll=200  order=0  missing=raise  scheduler=vectorized_ltf
-work=67821955 segment-samples  threads=30
-plan sha256=b4159f935d4597b4fa8d8552d1786b435a29d19bf5cc8a991636e58ebcbecc66
+nf=255  f=[0.000152588, 4.91313] Hz  L=[97, 65536]  K median=203
+K=1 bins=2  L at bound=2  overlap=[0, 0.772287]
+window=kaiser psll=200  order=0  missing=raise  scheduler=ltf
+work=67811871 segment-samples  threads=30
+plan sha256=3790fc4bc09c35da7a89485162b807fcaa9722df5ae92b70391e1d778293f395
 one-sided ASD = sqrt(Gxx), in input units per sqrt(Hz)
     7.73 |                                                                      
          |                                                                      
          |                                                                      
          |                   ⡠⠴⣀                                                
-         |               ⡰⠉⠉⠉   ⠉⡆    ⣠  ⢀⠎⢆⢀⢤⣀⢀   ⣴      ⢀                     
-         |              ⡰⠁       ⠘⡄⢀⠎⠉ ⠣⠊⠋  ⠉ ⠈⠋⣇⠦⣴⠁⠳⠼⠛⠻⠾⡖⠟⡞⠹⠲⠛⠞⠉⠲⠹⠛⠉⠙⠚⠙⠒⠚⠛⠛⠙⠋  
+         |               ⡰⠉⠉⠉   ⠉⡆    ⣠  ⢀⠖⢆ ⣤⣀⢀   ⡔⡄ ⢀   ⢀     ⡀
+         |              ⡰⠁       ⠘⡄⢀⠎⠉ ⠣⠊⠋  ⠉ ⠈⠋⣇⠦⣴⠁⠳⠼⠛⠻⠾⡖⠏⡞⠹⠒⠛⠞⠉⠣⠛⠙⠉⠓⠛⠛⠒⠚⠛⠚⠛⠋
          |             ⡰⠁         ⠈⠉            ⠈                               
          |      ⢀⠤⠤⠤⠤⠒⠊⠁                                                        
          |⠤⠤⠤⠤⠤⠊⠁                                                               
@@ -289,6 +290,8 @@ the archive are in `docs/reference/mcp.md`.
   - Errors: `asd_dev`, `Gxx_dev`, `Hxy_dev`, `coh_error`, …
   - Empirical errors: `asd_emp_dev`, `XY_emp_dev`, `Gxy_emp_dev`, …
   - Utilities: `.plot()`, `.to_dataframe()`, `.get_rms()`, `.get_measurement()`.
+  - Interval: `.gxx_interval()` defaults to the plan law on the measured
+    mean. `method="overlap"` keeps the 1.1.0 chi-square bounds.
 
 ---
 

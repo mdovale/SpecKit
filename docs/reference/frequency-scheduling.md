@@ -2,7 +2,7 @@
 
 A scheduler turns `N`, `fs`, overlap, and the targets `Jdes` and `Kdes` into
 per-frequency segment lengths and start indices. `SpectrumAnalyzer` defaults
-to `vectorized_ltf_plan`.
+to `ltf_plan`. Use `scheduler="vectorized_ltf"` for the 1.1.0 grid.
 
 ## Goal
 

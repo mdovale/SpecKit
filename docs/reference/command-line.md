@@ -60,7 +60,7 @@ Each estimator flag maps to one `SpectrumAnalyzer` keyword, and the
 command passes that keyword only when the flag was set. Omitted flags
 leave the library defaults: Kaiser with `psll = 200`, `order = 0`,
 `Jdes = 500`, `Kdes = 100`, `bmin = 1`, `Lmin = 1`, no band,
-`missing = "raise"`, and the `vectorized_ltf` scheduler. The overlap
+`missing = "raise"`, and the `ltf` scheduler. The overlap
 is the window default, about 0.7658 for Kaiser at 200 dB.
 `--win` accepts `kaiser`, `hann`, and the names in `win_dict`, such as
 `HFT248D`. `--scheduler` accepts `lpsd`, `ltf`, `vectorized_ltf`, and
@@ -177,17 +177,18 @@ Any other exception keeps its traceback.
 
 `white_noise(f_sample=10, psd=4, seed=0)` of length `2**16`, estimated
 with the library defaults, has 255 bins from `1.52588e-4` Hz to
-`4.92668` Hz. `L` runs from 97 to 65536. The median `K` is 203. Two
+`4.91313` Hz. `L` runs from 97 to 65536. The median `K` is 203. Two
 bins have `K = 1`, and two bins have `L` at a bound. `sum(K * L)` is
-67821955 segment-samples.
+67811871 segment-samples.
 
 The generator level is the two-sided value 4, so the one-sided `Gxx`
 is compared with 8 and `Gxx / 2` is compared with 4. The median of
-`Gxx / 2` over the 255 bins is 3.995. The first eight bins of
-`Gxx / 2` are 1.07, 1.07, 1.63, 1.64, 1.82, 1.83, 3.79, and 6.32.
+`Gxx / 2` over the 255 bins is 3.985. The first eight bins of
+`Gxx / 2` are 1.07, 1.07, 1.64, 1.63, 1.82, 1.83, 3.78, and 6.32.
 `K` at the first bins is 1, 1, 2, 3, and 4, and `nu` is 2 at the first
 two. The ratio of the upper to the lower 95% pointwise bound on the
-ASD is 12.07 at bin 0, 1.95 at bin 10, 1.38 at bin 40, and 1.07 at bin
+ASD from `gxx_interval()` is 14.28 at bin 0, 1.95 at bin 10, 1.38 at bin 40,
+and 1.07 at bin
 200.
 
 The plan panel puts `K` on the same axis as `L`, so those bins sit

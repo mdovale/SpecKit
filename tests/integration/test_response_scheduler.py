@@ -55,7 +55,7 @@ from speckit.plan_risk import (
     search_constant_length,
     search_leakage,
 )
-from speckit.schedulers import vectorized_ltf_plan
+from speckit.schedulers import ltf_plan, vectorized_ltf_plan
 from speckit.utils import kaiser_alpha, kaiser_rov
 
 _SCHEDULER = {
@@ -92,7 +92,7 @@ def _default_analyzer(n: int, fs: float) -> SpectrumAnalyzer:
     """The analyzer a user gets with no options, and a check of its plan.
 
     The window is Kaiser with ``psll = 200``, the detrend is ``order = 0``,
-    and the plan is ``vectorized_ltf_plan`` at ``Jdes = 500``,
+    and the plan is ``ltf_plan`` at ``Jdes = 500``,
     ``Kdes = 100``, ``bmin = 1``, ``Lmin = 1``, and the overlap
     ``kaiser_rov(kaiser_alpha(200))``, about 0.7658.
     """
@@ -102,9 +102,7 @@ def _default_analyzer(n: int, fs: float) -> SpectrumAnalyzer:
     assert analyzer.config["order"] == 0
     assert analyzer.config["final_olap"] == olap
     plan = analyzer.plan()
-    expected = vectorized_ltf_plan(
-        N=n, fs=fs, olap=olap, bmin=1.0, Lmin=1, Jdes=500, Kdes=100
-    )
+    expected = ltf_plan(N=n, fs=fs, olap=olap, bmin=1.0, Lmin=1, Jdes=500, Kdes=100)
     for key in ("f", "L", "K"):
         assert np.array_equal(plan[key], expected[key])
     assert all(np.array_equal(a, b) for a, b in zip(plan["D"], expected["D"]))
@@ -214,7 +212,7 @@ def test_default_plan_white_risk():
     flat identity holds at ``order = 0`` to the ``order = -1`` tolerance.
     The risk is the variance ``2 G**2 / nu`` averaged over 102 rows. It
     is not comparable with the frozen Hann risk ``3.50e-8``, which
-    touches 921067 segment-samples rather than 22088401.
+    touches 921067 segment-samples rather than 22085609.
     """
     fs = 256.0
     n = 256 * 200
@@ -235,15 +233,15 @@ def test_default_plan_white_risk():
         assert mean == pytest.approx(level, rel=1e-12)
     score = score_band(plan, fs, _flat(level), 8.0, 64.0, window, order=0)
     assert score.n_bins == 102
-    assert score.segment_samples == 22088401
-    assert score.mean_risk == pytest.approx(2.0568405842564655e-7, rel=1e-9)
+    assert score.segment_samples == 22085609
+    assert score.mean_risk == pytest.approx(2.0606786848867116e-7, rel=1e-9)
 
 
 def test_default_plan_pink_risk():
     """Pink noise from 2 to 8 Hz, ``fs = 256``, ``N = 2**16``, ``G = 2/f``.
 
     Analyzer defaults as in the white case. The mean risk over 60 rows,
-    at 16259307 segment-samples, is recorded. The frozen Hann plan has
+    at 16253495 segment-samples, is recorded. The frozen Hann plan has
     ``1.29e-3`` at 784599 segment-samples; the two plans are not
     cost-matched.
     """
@@ -254,8 +252,8 @@ def test_default_plan_pink_risk():
         analyzer.plan(), fs, _pink, 2.0, 8.0, _default_window(analyzer), order=0
     )
     assert score.n_bins == 60
-    assert score.segment_samples == 16259307
-    assert score.mean_risk == pytest.approx(4.194598904353696e-3, rel=1e-9)
+    assert score.segment_samples == 16253495
+    assert score.mean_risk == pytest.approx(4.209073391922615e-3, rel=1e-9)
 
 
 def test_default_plan_half_bin_leakage():

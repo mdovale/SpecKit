@@ -98,7 +98,9 @@ def _gaussian_series(spectrum, n: int, fs: float, seed: int) -> np.ndarray:
 
 def _measure(series: np.ndarray, fs: float) -> tuple:
     """Hann ``Gxx`` on the frozen plan, and that plan."""
-    result = compute_spectrum(series, fs, win="hann", order=-1, **_SCHEDULER)
+    result = compute_spectrum(
+        series, fs, win="hann", order=-1, scheduler="vectorized_ltf", **_SCHEDULER
+    )
     plan = vectorized_ltf_plan(N=series.size, fs=fs, **_SCHEDULER)
     assert np.array_equal(result.f, plan["f"])
     return result, plan

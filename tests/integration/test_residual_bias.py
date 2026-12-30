@@ -69,7 +69,7 @@ def test_sixty_seed_means_reject_the_uncorrected_level_at_row_2(residual_study):
     """Rows 2, 12, and 40 of the well-conditioned model.
 
     The three-digit means of residual / (2/fs) are ``0.274``, ``0.915``,
-    and ``1.005``. SE is the standard error of the 60-seed mean. On each
+    and ``1.004``. SE is the standard error of the 60-seed mean. On each
     row the test does two things:
 
     - It rejects every prediction more than 3 SE from the mean. At row 2

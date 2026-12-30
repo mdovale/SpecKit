@@ -46,7 +46,7 @@ analyzer. Any other shape is an error that names those shapes.
 
 Omitted estimator arguments leave the library defaults: Kaiser with
 `psll = 200`, `order = 0`, `Jdes = 500`, `Kdes = 100`, `bmin = 1`,
-`Lmin = 1`, no band, `missing = "raise"`, and the `vectorized_ltf`
+`Lmin = 1`, no band, `missing = "raise"`, and the `ltf`
 scheduler. `win` is `kaiser`, `hann`, or a flat-top name such as
 `HFT248D`. `scheduler` is `lpsd`, `ltf`, `vectorized_ltf`, or `new_ltf`.
 

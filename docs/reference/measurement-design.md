@@ -21,10 +21,11 @@ In:
 - `design_spectrum` and the `DesignResult` it returns
 - `speckit.experimental.fit_pilot` and `select_plan`
 
-Out: changing the default estimator. `compute_spectrum` still uses
-`vectorized_ltf_plan`, Kaiser `psll = 200`, `Jdes = 500`, `Kdes = 100`,
-`bmin = 1`, `Lmin = 1`, `order = 0`, and `olap = "default"`. Pilot selection
-is imported from `speckit.experimental`.
+Out: changing the default estimator. `compute_spectrum` uses
+`ltf_plan`, Kaiser `psll = 200`, `Jdes = 500`, `Kdes = 100`,
+`bmin = 1`, `Lmin = 1`, `order = 0`, and `olap = "default"`. Pass
+`scheduler="vectorized_ltf"` to keep the 1.1.0 logarithmic-grid plan.
+Pilot selection is imported from `speckit.experimental`.
 
 The three layers use different inputs.
 
@@ -92,6 +93,13 @@ number of samples. `delay_gain` is the
 magnitude of the expected delayed cross-spectrum divided by the expected
 same-channel power at that one lag.
 
+`window_half_width` is the limiting first-null half-width of the plan
+window, in bins, from `utils.window_half_width`. A row with fractional
+bin `b` below that width has a main lobe that reaches 0 Hz.
+`below_half_width` marks those rows. The scheduler default stays
+`bmin = 1`. On `N = 4096`, `fs = 200`, and the default Kaiser window,
+the half-width is `8.147489` bins and 14 of 146 rows fall below it.
+
 Work is `sum(K L)` on the reported rows. Diagnostic arithmetic is extra
 cost beyond that sum.
 
@@ -146,7 +154,7 @@ continuum at the physical target. Variance uses the white
 ## Algorithm
 
 On `N = 4096` and `fs = 200`, the default plan row nearest 20 Hz sits at
-`20.0145` Hz with `L = 332`, `K = 49`, and `nu` rounding to `88.50`.
+`20.0018` Hz with `L = 332`, `K = 49`, and `nu` rounding to `88.50`.
 Fourier spacing there is `200 / 332 ≈ 0.602` Hz. Relative PSD scatter is
 about `0.150`.
 
@@ -273,6 +281,9 @@ leakage, and the absence of `select_plan` from `import speckit`.
 reads `PlanDiagnostics.report()`, replays a recommended digest, scores a
 pilot against a hold-out record, and checks that default
 `compute_spectrum` still builds the same plan.
+`tests/integration/test_gxx_plan_interval.py` checks that the default
+plan matches `ltf_plan` and that `diagnose_plan` reports the Kaiser
+half-width `8.147489` with `bmin = 1`.
 
 `notebooks/1.19_measurement-design.ipynb` runs the same three layers on
 `N = 4096`, `fs = 200`, with seed `2026122819`.

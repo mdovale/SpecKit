@@ -53,7 +53,6 @@ by more than three standard errors. The tests assert both lists.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List
 
 import numpy as np
 
@@ -62,14 +61,14 @@ from speckit import compute_spectrum, residual_spectrum
 FS = 200.0
 LEVEL = 2.0 / FS
 ROWS = (2, 12, 40)
-DIGITS = {2: "0.274", 12: "0.915", 40: "1.005"}
-K = {2: 3, 12: 17, 40: 511}
+DIGITS = {2: "0.274", 12: "0.915", 40: "1.004"}
+K = {2: 3, 12: 17, 40: 497}
 NU = {
-    2: 5.63060619547261,
-    12: 30.64851787743483,
-    40: 916.0976075212957,
+    2: 5.623477903942797,
+    12: 30.57124341912519,
+    40: 888.3936964941496,
 }
-NU_DIGITS = {2: "5.63061", 12: "30.6485", 40: "916.098"}
+NU_DIGITS = {2: "5.62348", 12: "30.5712", 40: "888.394"}
 Q = 2
 N_SEEDS = 60
 
@@ -118,12 +117,12 @@ def simulate() -> ResidualStudy:
     return ResidualStudy(np.asarray(residuals), counts, dof)
 
 
-def rejected(distances: Dict[str, float], se: float) -> List[str]:
+def rejected(distances: dict[str, float], se: float) -> list[str]:
     """Predictions more than ``3 * se`` from the measurement."""
     return [name for name, distance in distances.items() if distance > 3.0 * se]
 
 
-def selected(distances: Dict[str, float], se: float) -> List[str]:
+def selected(distances: dict[str, float], se: float) -> list[str]:
     """Predictions closer than every other one by more than ``3 * se``."""
     return [
         name

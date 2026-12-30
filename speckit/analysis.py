@@ -42,11 +42,6 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
-    Dict,
-    List,
-    Optional,
-    Tuple,
-    Union,
 )
 
 import numpy as np
@@ -86,6 +81,52 @@ from .core import (
 from .matrix import pair_matrix as _pair_matrix
 from .matrix import spectral_matrix as _spectral_matrix
 
+logger = logging.getLogger(__name__)
+
+
+def _resolved_window(
+    win_func: Callable, length: int, alpha: float | None
+) -> np.ndarray:
+    """Return the analysis window samples at segment length ``L``.
+
+    Kaiser windows use ``w(L + 1)[:-1]``, the samples the bin loop
+    averages. Other windows are evaluated at length ``L``. The analyzer
+    and ``SpectrumResult`` share this construction. A result keeps only
+    the last rebuilt window, not one window per plan row.
+
+    Parameters
+    ----------
+    win_func : callable
+        Resolved window function.
+    length : int
+        Segment length ``L``.
+    alpha : float or None
+        Kaiser alpha. Required when ``win_func`` is Kaiser.
+
+    Returns
+    -------
+    (L,) ndarray
+        Window samples.
+
+    Raises
+    ------
+    RuntimeError
+        If a Kaiser window has no alpha.
+    ValueError
+        If the window length is not ``L``.
+    """
+    length = int(length)
+    if win_func in (np_kaiser, sp_kaiser):
+        if alpha is None:
+            raise RuntimeError("Kaiser window selected but 'alpha' is not set.")
+        samples = win_func(length + 1, alpha * np.pi)[:-1]
+    else:
+        samples = win_func(length)
+    window = np.ascontiguousarray(samples, dtype=np.float64)
+    if window.shape[0] != length:
+        raise ValueError(f"Window length {window.shape[0]} != L {length}.")
+    return window
+
 
 class SpectrumAnalyzer:
     """
@@ -102,18 +143,18 @@ class SpectrumAnalyzer:
         data: ArrayLike,
         fs: float,
         *,
-        olap: Union[str, float] = "default",
+        olap: str | float = "default",
         bmin: float = 1.0,
         Lmin: int = 1,
         Jdes: int = 500,
         Kdes: int = 100,
-        num_patch_pts: Optional[int] = 50,
+        num_patch_pts: int | None = 50,
         order: int = 0,
-        psll: Optional[float] = 200,
-        win: Union[str, Callable] = np_kaiser,
-        scheduler: Union[str, Callable] = "vectorized_ltf",
-        band: Optional[Tuple[float, float]] = None,
-        force_target_nf: Optional[bool] = False,
+        psll: float | None = 200,
+        win: str | Callable = np_kaiser,
+        scheduler: str | Callable = "ltf",
+        band: tuple[float, float] | None = None,
+        force_target_nf: bool | None = False,
         missing: str = "raise",
         verbose: bool = False,
     ) -> None:
@@ -160,7 +201,8 @@ class SpectrumAnalyzer:
         scheduler : str or callable, optional
             The scheduling algorithm to use ('lpsd', 'ltf', 'vectorized_ltf',
             'new_ltf') or a custom scheduler function.
-            Defaults to "vectorized_ltf".
+            Defaults to "ltf", the 2008 LTF recurrence. Pass
+            ``"vectorized_ltf"`` to keep the 1.1.0 logarithmic-grid plan.
         band : tuple of (float, float), optional
             Frequency band `(f_min, f_max)` to restrict the analysis to.
             Defaults to None (full band).
@@ -228,7 +270,7 @@ class SpectrumAnalyzer:
             self.x2 = self.data[1]
             self.channels = self.data
             if self.verbose:
-                logging.info(f"Detected two-channel data with N={self.data.shape[1]}")
+                logger.info(f"Detected two-channel data with N={self.data.shape[1]}")
         elif x.ndim == 1:
             self.iscsd = False
             self.data = np.ascontiguousarray(x, dtype=np.float64)
@@ -236,9 +278,7 @@ class SpectrumAnalyzer:
             self.x1 = self.data
             self.channels = self.data.reshape(1, -1)
             if self.verbose:
-                logging.info(
-                    f"Detected single-channel data with N={self.data.shape[0]}"
-                )
+                logger.info(f"Detected single-channel data with N={self.data.shape[0]}")
         elif x.ndim == 2 and x.shape[0] > 2 and x.shape[1] > x.shape[0]:
             self.iscsd = True
             self.data = np.ascontiguousarray(x, dtype=np.float64)
@@ -247,7 +287,7 @@ class SpectrumAnalyzer:
             self.x2 = self.data[1]
             self.channels = self.data
             if self.verbose:
-                logging.info(
+                logger.info(
                     "Detected %s-channel data with N=%s",
                     self.data.shape[0],
                     self.data.shape[1],
@@ -262,7 +302,7 @@ class SpectrumAnalyzer:
                 "or (n_chan, n_time) for more than two channels."
             )
 
-        self.nx = int(len(self.x1))
+        self.nx = len(self.x1)
         self.config["N"] = self.nx
 
         # Resolve dependent config
@@ -270,7 +310,7 @@ class SpectrumAnalyzer:
         self._process_scheduler_config()
 
         # Cache for the plan
-        self._plan_cache: Optional[Dict[str, Any]] = None
+        self._plan_cache: dict[str, Any] | None = None
 
         # Concise summary (verbose only)
         if self.verbose:
@@ -292,7 +332,7 @@ class SpectrumAnalyzer:
                 else getattr(sched_param, "__name__", "custom_sched")
             )
 
-            logging.info(
+            logger.info(
                 f"SpectrumAnalyzer: fs={self.fs:g} Hz | N={self.nx} | "
                 f"mode={'CSD' if self.iscsd else 'auto'} | order={self.config['order']} | "
                 f"win={win_name} | olap={self.config.get('final_olap', '?')} | "
@@ -325,7 +365,7 @@ class SpectrumAnalyzer:
                 f"Input data contains {n_bad} non-finite sample(s). "
                 "Pass missing='zero' to replace them with 0."
             )
-        logging.warning(
+        logger.warning(
             "Input data contains %s non-finite sample(s); replacing them with 0.",
             n_bad,
         )
@@ -398,7 +438,7 @@ class SpectrumAnalyzer:
                 self.config["final_olap"] = float(olap_dict[win_name])
             else:
                 if self.verbose:
-                    logging.warning(
+                    logger.warning(
                         f"Optimal overlap for window '{win_name}' not found; defaulting to 0.5."
                     )
                 self.config["final_olap"] = 0.5
@@ -453,7 +493,7 @@ class SpectrumAnalyzer:
                 "Scheduler must be a recognized string or a callable function."
             )
 
-    def plan(self) -> Dict[str, Any]:
+    def plan(self) -> dict[str, Any]:
         """
         Generates, caches, and returns the computation plan.
 
@@ -487,14 +527,14 @@ class SpectrumAnalyzer:
         )
 
         # ---- Common kwargs for any scheduler (tolerates extra keys) ------------
-        common_kwargs = dict(
-            N=self.nx,
-            fs=self.fs,
-            olap=self.config["final_olap"],
-            bmin=self.config["bmin"],
-            Lmin=self.config["Lmin"],
-            Kdes=self.config["Kdes"],
-        )
+        common_kwargs = {
+            "N": self.nx,
+            "fs": self.fs,
+            "olap": self.config["final_olap"],
+            "bmin": self.config["bmin"],
+            "Lmin": self.config["Lmin"],
+            "Kdes": self.config["Kdes"],
+        }
 
         # Some schedulers accept 'num_patch_pts' (new_ltf). Detect by name.
         if getattr(scheduler_func, "__name__", "") == "new_ltf_plan":
@@ -503,7 +543,7 @@ class SpectrumAnalyzer:
         # ---- Optional: force target nf via Jdes search --------------------------
         if self.config["force_target_nf"]:
             if self.verbose:
-                logging.info(
+                logger.info(
                     f"[plan] Adjusting Jdes to target nf={self.config['Jdes']} using {sched_name}..."
                 )
             target_nf = int(self.config["Jdes"])
@@ -607,7 +647,7 @@ class SpectrumAnalyzer:
                 "Internal plan error: length mismatch after band filter."
             )
         if self.verbose:
-            logging.info(
+            logger.info(
                 f"[plan] {sched_name}: nf={nf2}, "
                 f"f∈[{plan_output['f'][0]:.6g}, {plan_output['f'][-1]:.6g}] Hz, "
                 f"L∈[{int(np.min(plan_output['L']))}, {int(np.max(plan_output['L']))}], "
@@ -642,6 +682,11 @@ class SpectrumAnalyzer:
             Bandwidths, white gain, relative PSD scatter and work per plan.
             The exact scatter and correlations assume real Gaussian white
             noise. They are not confidence limits for a colored spectrum.
+            ``window_half_width`` is the first-null half-width of the
+            plan window, in bins, from ``utils.window_half_width``.
+            ``below_half_width`` marks rows whose fractional bin ``b`` is
+            below that width. The scheduler default ``bmin = 1`` is
+            unchanged.
 
         Raises
         ------
@@ -690,10 +735,10 @@ class SpectrumAnalyzer:
         self,
         freq: float,
         *,
-        fres: Optional[float] = None,
-        L: Optional[int] = None,
+        fres: float | None = None,
+        L: int | None = None,
         storage: str = "summary",
-    ) -> "SpectrumResult":
+    ) -> SpectrumResult:
         """
         Executes spectral analysis for a single, user-defined frequency bin.
 
@@ -737,8 +782,9 @@ class SpectrumAnalyzer:
           (``Im{Pxy} = i_x*r_y - r_x*i_y``). This product is the
           conjugate of SciPy's product ``conj(X) * Y``.
         """
-        import numpy as _np
         import time as _time
+
+        import numpy as _np
 
         if storage not in ("summary", "replicates"):
             raise ValueError(
@@ -751,7 +797,7 @@ class SpectrumAnalyzer:
                 f"`freq` must be a finite, non-negative float. Got {freq!r}."
             )
         if freq > self.fs * 0.5 + 1e-12:
-            logging.warning(
+            logger.warning(
                 f"Requested freq={freq:g} Hz exceeds Nyquist ({self.fs / 2:g} Hz). "
                 "Proceeding, but results may be meaningless in one-sided interpretation."
             )
@@ -770,7 +816,7 @@ class SpectrumAnalyzer:
                     f"`fres` must be a positive finite float. Got {fres!r}."
                 )
             final_fres = float(fres)
-            segL = int(round(float(self.fs) / final_fres))
+            segL = round(float(self.fs) / final_fres)
             if segL < 1:
                 segL = 1
                 final_fres = float(self.fs) / segL
@@ -881,7 +927,7 @@ class SpectrumAnalyzer:
 
         return SpectrumResult(single_bin_results, self.config, self.iscsd, self.fs)
 
-    def _window_powers(self, length: int) -> Tuple[np.ndarray, float, float]:
+    def _window_powers(self, length: int) -> tuple[np.ndarray, float, float]:
         """Return ``(w, S1, S2)`` for the resolved window at length ``L``.
 
         Kaiser windows use ``w(L + 1)[:-1]``, the same samples the bin
@@ -906,22 +952,14 @@ class SpectrumAnalyzer:
         ValueError
             If the window length is not ``L``.
         """
-        win_func = self.config["win_func"]
-        alpha = self.config.get("alpha", None)
-        if win_func in (np_kaiser, sp_kaiser):
-            if alpha is None:
-                raise RuntimeError("Kaiser window selected but 'alpha' is not set.")
-            samples = win_func(length + 1, alpha * np.pi)[:-1]
-        else:
-            samples = win_func(length)
-        window = np.ascontiguousarray(samples, dtype=np.float64)
-        if window.shape[0] != length:
-            raise ValueError(f"Window length {window.shape[0]} != L {length}.")
+        window = _resolved_window(
+            self.config["win_func"], length, self.config.get("alpha", None)
+        )
         s1 = float(np.sum(window))
         s2 = float(np.sum(window * window))
         return window, s1, s2
 
-    def compute(self) -> "SpectrumResult":
+    def compute(self) -> SpectrumResult:
         """
         Executes the spectral analysis and returns a SpectrumResult object.
 
@@ -939,7 +977,7 @@ class SpectrumAnalyzer:
         nf = int(plan["nf"])
 
         if self.verbose:
-            logging.info(f"Computing {nf} frequencies...")
+            logger.info(f"Computing {nf} frequencies...")
 
         t0 = time.perf_counter()
         # Single chunk path (kept simple & explicit)
@@ -947,7 +985,7 @@ class SpectrumAnalyzer:
         t_total = time.perf_counter() - t0
 
         if self.verbose:
-            logging.info(f"Computation completed in {t_total:.2f} seconds.")
+            logger.info(f"Computation completed in {t_total:.2f} seconds.")
 
         # Collect into contiguous arrays
         XX = np.empty(nf, dtype=np.float64)
@@ -977,7 +1015,7 @@ class SpectrumAnalyzer:
             matrix = _pair_matrix(XX, S2, float(self.fs), yy=YY, xy=XY)
         else:
             order = int(self.config["order"])
-            windows: Dict[int, np.ndarray] = {}
+            windows: dict[int, np.ndarray] = {}
             for length in np.unique(np.asarray(plan["L"], dtype=np.int64)):
                 weights, _s1, _s2 = self._window_powers(int(length))
                 windows[int(length)] = weights
@@ -1043,9 +1081,9 @@ class SpectrumAnalyzer:
         results_block: list[list[int | complex | float]] = []
 
         # Per-L window cache: L -> (w, S1, S2)
-        window_cache: Dict[int, Tuple[np.ndarray, float, float]] = {}
+        window_cache: dict[int, tuple[np.ndarray, float, float]] = {}
         # Per-(L,order) Q cache
-        Q_cache: Dict[Tuple[int, int], np.ndarray] = {}
+        Q_cache: dict[tuple[int, int], np.ndarray] = {}
 
         # Contiguous, typed views for kernels
         x1 = np.ascontiguousarray(self.x1, dtype=np.float64)
@@ -1057,7 +1095,7 @@ class SpectrumAnalyzer:
 
         # Import kernels & fallbacks once
 
-        def _build_window(L: int) -> Tuple[np.ndarray, float, float]:
+        def _build_window(L: int) -> tuple[np.ndarray, float, float]:
             """Return (w, S1, S2) for given L with current window config."""
             if L in window_cache:
                 return window_cache[L]
@@ -1236,15 +1274,16 @@ class SpectrumResult:
       `XY_emp_var`, `XY_emp_dev`, and the scaled spectral deviations
       `Gxx_emp_dev` (auto) / `Gxy_emp_dev` (cross). ``asd_dev`` and
       ``asd_emp_dev`` are the matching auto-spectrum ASD deviations.
-    - ``gxx_interval`` is a pointwise chi-square interval on the one-sided
-      PSD. It assumes a locally white Gaussian process, ignores the detrend,
-      and is not a simultaneous band. See the method docstring.
+    - ``gxx_interval`` is a pointwise interval on the one-sided PSD. The
+      default plan method uses the measured-mean law of the analysis taps.
+      ``method="overlap"`` keeps the 1.1.0 overlap-corrected chi-square.
+      Neither form is a simultaneous band. See the method docstring.
     """
 
     def __init__(
         self,
-        results_dict: Dict[str, Any],
-        config_dict: Dict[str, Any],
+        results_dict: dict[str, Any],
+        config_dict: dict[str, Any],
         iscsd: bool,
         fs: float,
     ) -> None:
@@ -1253,7 +1292,11 @@ class SpectrumResult:
         self._config = config_dict
         self.iscsd = bool(iscsd)
         self.fs = float(fs)
-        self._cache: Dict[str, Any] = {}
+        self._cache: dict[str, Any] = {}
+        self._window_length: int | None = None
+        self._window_samples: np.ndarray | None = None
+        self._plan_quantile_cache: dict[float, tuple[np.ndarray, ...]] = {}
+        self._white_gain_cache: np.ndarray | None = None
         xseg = self._data.pop("Xseg", None)
         yseg = self._data.pop("Yseg", None)
         self._Xseg = (
@@ -1340,7 +1383,7 @@ class SpectrumResult:
         return f"SpectrumResult(mode={mode}, nf={self.nf}, f={fspan})"
 
     @property
-    def Xseg(self) -> Optional[np.ndarray]:
+    def Xseg(self) -> np.ndarray | None:
         """Per-segment direct coefficients of channel 0.
 
         Set when ``compute_single_bin`` is called with
@@ -1357,7 +1400,7 @@ class SpectrumResult:
         return self._Xseg
 
     @property
-    def Yseg(self) -> Optional[np.ndarray]:
+    def Yseg(self) -> np.ndarray | None:
         """Per-segment direct coefficients of channel 1.
 
         Present for a cross-spectrum computed with
@@ -1372,7 +1415,7 @@ class SpectrumResult:
         return self._Yseg
 
     @property
-    def spectral_matrix(self) -> Optional[np.ndarray]:
+    def spectral_matrix(self) -> np.ndarray | None:
         """One-sided spectral matrix, shape ``(nf, n_chan, n_chan)``.
 
         Entry ``[j, a, b]`` is ``2 * mean(z_a * conj(z_b)) / (fs * S2)``
@@ -1662,7 +1705,7 @@ class SpectrumResult:
         self._cache[name] = val
         return val
 
-    def __dir__(self) -> List[str]:
+    def __dir__(self) -> list[str]:
         """Enhances tab-completion to include dynamic attributes.
 
         Returns
@@ -1719,27 +1762,177 @@ class SpectrumResult:
             "Gxx_emp_dev",
             "Gxy_emp_dev",
         ]
-        return sorted(
-            list(set(default_attrs + list(self._data.keys()) + dynamic_attrs))
+        return sorted(set(default_attrs + list(self._data.keys()) + dynamic_attrs))
+
+    def _result_window(self, length: int) -> np.ndarray:
+        """Rebuild the analysis window at segment length ``L``.
+
+        The samples come from ``_resolved_window`` and the stored window
+        settings. Only the last rebuilt window is kept. The input series
+        is not kept.
+
+        Parameters
+        ----------
+        length : int
+            Segment length ``L``.
+
+        Returns
+        -------
+        (L,) ndarray
+            Window samples.
+
+        Raises
+        ------
+        RuntimeError
+            If a Kaiser window has no alpha.
+        ValueError
+            If the window length is not ``L``.
+        """
+        length = int(length)
+        if self._window_length == length and self._window_samples is not None:
+            return self._window_samples
+        window = _resolved_window(
+            self._config["win_func"], length, self._config.get("alpha", None)
         )
+        self._window_length = length
+        self._window_samples = window
+        return window
 
-    def gxx_interval(self, conf: float = 0.95) -> Tuple[np.ndarray, np.ndarray]:
-        """Pointwise chi-square bounds on the one-sided PSD ``Gxx``.
+    def _plan_quantiles(
+        self, conf: float
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Gain and measured-mean quantiles of every plan row.
 
-        For a Gaussian series whose spectrum is flat across the window,
-        away from DC and Nyquist, ``nu * Gxx / G_true`` is treated as
-        chi-square with the unrounded overlap-corrected ``nu`` degrees of
-        freedom. The detrend is ignored. The bounds are pointwise: a
-        fraction ``conf`` of bins is not claimed to fall inside them
-        together, and neighboring bins are not independent.
+        Each row calls ``diagnostics._row_plan_quantiles`` with the
+        rebuilt window, ``fs``, the bin frequency, the detrend order,
+        and the integer starts. The returned ``q_low`` and ``q_high``
+        are quantiles of ``Gxx`` divided by the measured mean. Results
+        are cached on this object for the same ``conf``.
 
-        On a cross result the interval is still the auto-spectrum of
-        channel 0.
+        Parameters
+        ----------
+        conf : float
+            Confidence level in ``(0, 1)``.
+
+        Returns
+        -------
+        g, q_low, q_high, exact : ndarray
+            White gain, equal-tailed measured-mean quantiles, and
+            whether each row inverted the exact weighted chi-square law.
+        """
+        key = float(conf)
+        cached = self._plan_quantile_cache.get(key)
+        if cached is not None:
+            gain, q_low, q_high, exact = cached
+            return gain, q_low, q_high, exact
+        from speckit.diagnostics import _row_plan_quantiles
+
+        n_bin = int(self.nf)
+        gain = np.empty(n_bin, dtype=np.float64)
+        q_low = np.empty(n_bin, dtype=np.float64)
+        q_high = np.empty(n_bin, dtype=np.float64)
+        exact = np.empty(n_bin, dtype=bool)
+        order = int(self._config["order"])
+        freqs = np.asarray(self.f, dtype=np.float64)
+        lengths = np.asarray(self.L, dtype=np.int64)
+        starts = self.D
+        for index in range(n_bin):
+            window = self._result_window(int(lengths[index]))
+            law = _row_plan_quantiles(
+                window,
+                float(self.fs),
+                float(freqs[index]),
+                order,
+                np.asarray(starts[index], dtype=np.int64),
+                key,
+            )
+            gain[index] = float(law.g)
+            q_low[index] = float(law.q_low)
+            q_high[index] = float(law.q_high)
+            exact[index] = bool(law.exact)
+        packed = (gain, q_low, q_high, exact)
+        self._plan_quantile_cache[key] = packed
+        self._white_gain_cache = gain
+        return packed
+
+    def _white_gain(self) -> np.ndarray:
+        """White gain ``||a||**2 / S2`` of every plan row.
+
+        The gain is the mean of ``Gxx / G0`` for real white noise of
+        sample variance such that the interior one-sided level is
+        ``G0``. It uses the rebuilt window, the stored detrend order,
+        and the stored starts. The input series is not read.
+
+        Returns
+        -------
+        (nf,) ndarray
+            White gain of each row.
+        """
+        if self._white_gain_cache is not None:
+            return self._white_gain_cache
+        from speckit.response import BinResponse
+
+        n_bin = int(self.nf)
+        gain = np.empty(n_bin, dtype=np.float64)
+        order = int(self._config["order"])
+        freqs = np.asarray(self.f, dtype=np.float64)
+        lengths = np.asarray(self.L, dtype=np.int64)
+        for index in range(n_bin):
+            window = self._result_window(int(lengths[index]))
+            s2 = float(np.dot(window, window))
+            tap = BinResponse(
+                window, float(self.fs), float(freqs[index]), order=order
+            )._tap
+            power = float(np.vdot(tap, tap).real)
+            gain[index] = power / s2
+        self._white_gain_cache = gain
+        return gain
+
+    def gxx_interval(
+        self,
+        conf: float = 0.95,
+        *,
+        method: str = "plan",
+        target: str = "measured",
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Pointwise bounds on the one-sided PSD ``Gxx``.
+
+        ``method="plan"`` inverts the white-noise law of the analysis
+        taps. For real white noise the measured density relative to the
+        interior level is a weighted sum of chi-square variables. The
+        gain ``g`` is the mean of that law. Equal-tailed quantiles of
+        ``Gxx`` divided by the measured mean come from
+        ``diagnostics._row_plan_quantiles``. The exact weighted
+        chi-square law is inverted when ``K`` is at most 256 and either
+        ``K`` is at most 4 or ``nu*`` and the overlap ``nu`` differ by
+        more than 2 percent of ``nu``. Otherwise the quantiles are those
+        of a chi-square with ``nu*`` degrees of freedom. The bounds on
+        the measured mean are ``Gxx / q_high`` and ``Gxx / q_low``.
+
+        ``method="overlap"`` keeps the 1.1.0 chi-square interval. For a
+        Gaussian series whose spectrum is flat across the window, away
+        from DC and Nyquist, ``nu * Gxx / G_true`` is treated as
+        chi-square with the unrounded overlap-corrected ``nu``. The
+        detrend is ignored on that path.
+
+        ``target="measured"`` returns bounds on the expected measured
+        density. ``target="white"`` divides those bounds by the white
+        gain ``g``, so they refer to the interior one-sided white level.
+
+        The bounds are pointwise: a fraction ``conf`` of bins is not
+        claimed to fall inside them together, and neighboring bins are
+        not independent. On a cross result the interval is still the
+        auto-spectrum of channel 0. The window, starts, and settings
+        come from this result. The input series is not stored.
 
         Parameters
         ----------
         conf : float, optional
             Confidence level in ``(0, 1)``. Defaults to 0.95.
+        method : str, optional
+            ``"plan"`` (default) or ``"overlap"``.
+        target : str, optional
+            ``"measured"`` (default) or ``"white"``.
 
         Returns
         -------
@@ -1749,19 +1942,43 @@ class SpectrumResult:
         Raises
         ------
         ValueError
-            If ``conf`` is not in ``(0, 1)``.
+            If ``conf`` is not in ``(0, 1)``, or if ``method`` or
+            ``target`` is not one of the names above.
         """
         if not np.isfinite(conf) or not (0.0 < float(conf) < 1.0):
             raise ValueError(f"conf must be in (0, 1), got {conf!r}.")
-        alpha = 1.0 - float(conf)
-        nu = np.asarray(self.nu, dtype=np.float64)
+        if method not in ("plan", "overlap"):
+            raise ValueError(f"method must be 'plan' or 'overlap', got {method!r}.")
+        if target not in ("measured", "white"):
+            raise ValueError(f"target must be 'measured' or 'white', got {target!r}.")
         gxx = np.asarray(self.Gxx, dtype=np.float64)
-        # S_low divides by the upper chi-square quantile, S_high by the lower.
-        low = nu * gxx / chi2.ppf(1.0 - alpha / 2.0, nu)
-        high = nu * gxx / chi2.ppf(alpha / 2.0, nu)
+        if method == "overlap":
+            alpha = 1.0 - float(conf)
+            nu = np.asarray(self.nu, dtype=np.float64)
+            # S_low divides by the upper chi-square quantile, S_high by the lower.
+            low = nu * gxx / chi2.ppf(1.0 - alpha / 2.0, nu)
+            high = nu * gxx / chi2.ppf(alpha / 2.0, nu)
+        else:
+            gain, q_low, q_high, _exact = self._plan_quantiles(float(conf))
+            low = np.divide(
+                gxx, q_high, out=np.full_like(gxx, np.nan), where=(q_high != 0)
+            )
+            high = np.divide(
+                gxx, q_low, out=np.full_like(gxx, np.nan), where=(q_low != 0)
+            )
+        if target == "white":
+            gain = (
+                self._plan_quantiles(float(conf))[0]
+                if method == "plan"
+                else self._white_gain()
+            )
+            low = np.divide(low, gain, out=np.full_like(low, np.nan), where=(gain != 0))
+            high = np.divide(
+                high, gain, out=np.full_like(high, np.nan), where=(gain != 0)
+            )
         return low, high
 
-    def get_rms(self, pass_band: Optional[Tuple[float, float]] = None) -> float:
+    def get_rms(self, pass_band: tuple[float, float] | None = None) -> float:
         """
         Computes the Root Mean Square (RMS) of the signal by integrating the ASD.
 
@@ -1877,7 +2094,7 @@ class SpectrumResult:
             If pandas is not installed.
         """
         # Start with frequency as index
-        df_dict: Dict[str, np.ndarray] = {"f": np.asanyarray(self.f)}
+        df_dict: dict[str, np.ndarray] = {"f": np.asanyarray(self.f)}
         n = df_dict["f"].shape[0]
 
         # Enumerate attributes once; filter to ndarray of matching length
@@ -1907,17 +2124,17 @@ class SpectrumResult:
 
     def plot(
         self,
-        which: Optional[str] = None,
+        which: str | None = None,
         *,
-        ax: Optional[Axes] = None,
-        ylabel: Optional[str] = None,
+        ax: Axes | None = None,
+        ylabel: str | None = None,
         dB: bool = False,
         deg: bool = True,
         unwrap: bool = True,
         errors: bool = False,
         sigma: int = 1,
         **kwargs: Any,
-    ) -> Tuple[Figure, Union[Axes, Tuple[Axes, Axes]]]:
+    ) -> tuple[Figure, Axes | tuple[Axes, Axes]]:
         """
         A flexible plotting method for various spectral quantities.
 
@@ -2169,8 +2386,8 @@ def compute_single_bin(
     fs: float,
     freq: float,
     *,
-    fres: Optional[float] = None,
-    L: Optional[int] = None,
+    fres: float | None = None,
+    L: int | None = None,
     storage: str = "summary",
     **kwargs: Any,
 ) -> SpectrumResult:

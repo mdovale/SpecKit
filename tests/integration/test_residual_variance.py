@@ -69,7 +69,7 @@ def _predictions(k: float, nu: float) -> dict:
 def test_sixty_seed_variances_reject_two_over_nu_at_row_2(residual_study):
     """Rows 2, 12, and 40 of the well-conditioned model.
 
-    The three-digit means are ``0.274``, ``0.915``, and ``1.005``.
+    The three-digit means are ``0.274``, ``0.915``, and ``1.004``.
     ``s²`` is the sample variance of residual / (2/fs) in one bin across
     the 60 records, with divisor 59. SE is the standard error of ``s²``.
     On each row the test does two things:

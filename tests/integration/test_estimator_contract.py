@@ -34,7 +34,7 @@
 # export authority as may be required before exporting such information to
 # foreign countries or providing access to foreign persons.
 #
-"""Locked 1.0.3 spectra, the missing-sample policy, and the PSD interval."""
+"""Locked default-plan spectra, the missing-sample policy, and the PSD interval."""
 
 from __future__ import annotations
 
@@ -45,34 +45,54 @@ import pytest
 from scipy.stats import chi2
 
 from speckit import SpectrumAnalyzer, compute_single_bin, compute_spectrum
+from speckit.core import _NUMBA_ENABLED
 from speckit.plan import SpectralPlan
 
 # Generator seed 20261025, N = 4096, fs = 200 Hz, Jdes = 64, Kdes = 20,
-# default vectorized_ltf plan and Kaiser window. SHA-256 prefixes of the
-# raw array bytes, taken from release 1.0.3 before the missing-sample
-# change. Finite inputs must keep these values.
+# default ltf plan and Kaiser window. SHA-256 prefixes of the raw array
+# bytes. Gxx and Gxy moved because the Goertzel kernels use Reinsch
+# recurrence. The plan arrays moved because the default scheduler is
+# ltf_plan. Numba and the NumPy fallback do not emit the same Gxx, Gxy,
+# or nu bytes, so each backend keeps its own prefixes. The NumPy
+# prefixes follow the Dekker product in the direct-sum tone. Finite
+# inputs must keep these values.
 _LOCK_N = 4096
 _LOCK_FS = 200.0
 _LOCK_JDES = 64
 _LOCK_KDES = 20
-_GXX_SHA = {
-    -1: "b07ae51263a2fd37",
-    0: "142152a44953f7bd",
-    1: "cfe85be791996e1d",
-    2: "0da321a96059e67f",
-}
-_GXY_SHA = {
-    -1: "452a1cd3c87f9a1a",
-    0: "ba4a8bfef286d10d",
-    1: "c1d3e2c98107167c",
-    2: "b44fce947e17cea6",
-}
-_NU_SHA = "f87d6588396c8ea3"
-_F_SHA = "799d4cf428478b8b"
-_L_SHA = "05cf60e2ebeb73aa"
-_R_SHA = "41d85d78cc401e26"
-_K_SHA = "095e9281063145bf"
-_D_SHA = "6d4c23b002c1ab2e"
+if _NUMBA_ENABLED:
+    _GXX_SHA = {
+        -1: "0f8fdef17d852093",
+        0: "1e2cb68b8367cd13",
+        1: "a30de07eb6307d9a",
+        2: "5a1c95229536e92f",
+    }
+    _GXY_SHA = {
+        -1: "2eac86744d4dfe3d",
+        0: "cb84d3d7a0cd3d93",
+        1: "9c7aaffe0e930827",
+        2: "a2464b4245f11326",
+    }
+    _NU_SHA = "34996ae510a9f291"
+else:
+    _GXX_SHA = {
+        -1: "a5a69fc44d12a0d8",
+        0: "e806a4bb9691e041",
+        1: "59377c8236f9fdc5",
+        2: "aa0a41e480931ef2",
+    }
+    _GXY_SHA = {
+        -1: "980659596fbadc4f",
+        0: "42b941f3238af0d2",
+        1: "5c128c7808fc0e5f",
+        2: "b788906cd05a0c51",
+    }
+    _NU_SHA = "5005a59bc1fe627a"
+_F_SHA = "b9bcc29c16616455"
+_L_SHA = "167e8c0b0ecd8907"
+_R_SHA = "2d6e8a95ce7819b4"
+_K_SHA = "cb4a390f0ed72466"
+_D_SHA = "d873b6b2b13da907"
 
 
 def _sha(values: np.ndarray) -> str:
@@ -243,7 +263,7 @@ def test_gxx_interval_is_the_chi_square_formula():
     result = compute_single_bin(
         x, 64.0, freq=8.0, L=128, order=-1, win="hann", olap=0.0
     )
-    low, high = result.gxx_interval(0.95)
+    low, high = result.gxx_interval(0.95, method="overlap")
     nu = float(result.nu[0])
     gxx = float(result.Gxx[0])
     assert low[0] == pytest.approx(nu * gxx / chi2.ppf(0.975, nu))

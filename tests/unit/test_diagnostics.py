@@ -173,7 +173,7 @@ def test_edge_rows_keep_the_second_covariance_term():
     )
     scatter_last = report.relative_psd_std[last] / report.nominal_relative_psd_std[last]
     assert scatter_first == pytest.approx(1.156, abs=0.01)
-    assert scatter_last == pytest.approx(1.390, abs=0.005)
+    assert scatter_last == pytest.approx(1.372, abs=0.005)
     interior = int(np.argmin(np.abs(report.plan.f - 20.0)))
     scatter_mid = (
         report.relative_psd_std[interior] / report.nominal_relative_psd_std[interior]
