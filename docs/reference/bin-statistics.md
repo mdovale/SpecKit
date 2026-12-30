@@ -149,9 +149,15 @@ Im(X * conj(Y)) = im_x * re_y - re_x * im_y
 ```
 
 The NumPy fallbacks correlate the windowed segment with `exp(-i ω n)` and
-form `X * conj(Y)` from those coefficients. The module note on `core.py`
-says the Goertzel bin carries an extra common phase `exp(i ω (L-1))` per
-segment, and that this phase cancels in `|X|²` and in `X * conj(Y)`.
+form `X * conj(Y)` from those coefficients. `_direct_dft_tone` builds that
+kernel for every NumPy direct path, including `segment_coefficients`. It
+splits `ω` and each index `n` with Dekker's constant `2**27 + 1`, forms the
+TwoProduct high and low parts of `ω n`, and returns
+`exp(-i high) * exp(-i low)`. The sum `high + low` is the exact product
+`ω n` in float64 arithmetic, so a long segment does not take the
+exponential of a rounded `ω n`. The module note on `core.py` says the
+Goertzel bin carries an extra common phase `exp(i ω (L-1))` per segment,
+and that this phase cancels in `|X|²` and in `X * conj(Y)`.
 
 `_overlap_dof(w, starts)` returns
 

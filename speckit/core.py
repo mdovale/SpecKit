@@ -47,7 +47,8 @@ Design notes:
   and X * conj(Y), so the two families return the same statistics.
 - Every Goertzel kernel uses Reinsch's recurrence. The low-frequency branch
   runs when cos(omega) > 0; the high-frequency branch runs otherwise. The
-  NumPy fallbacks keep the direct sum.
+  NumPy fallbacks keep the direct sum. Their tone is ``exp(-i omega n)``
+  from an error-free product of ``omega`` and ``n``.
 - `_bin_stats` is the single dispatcher; it reads `_NUMBA_ENABLED` at call time.
 - Returns follow the sufficient-statistics 5-tuple
   (MXX, MYY, mu_r, mu_i, M2), where M2 is the mean squared distance of XY
@@ -832,6 +833,47 @@ def _gather_segments(x: np.ndarray, starts: np.ndarray, L: int) -> np.ndarray:
 # NumPy fallbacks
 # ----------------------------------------------------------------------
 
+# Veltkamp/Dekker split constant for float64: 2**27 + 1.
+_DEKKER_SPLIT = 134217729.0
+
+
+def _direct_dft_tone(length: int, omega: float) -> np.ndarray:
+    """Direct-sum kernel ``exp(-i omega n)`` for ``n = 0 .. length-1``.
+
+    The product ``omega * n`` is formed by Dekker's TwoProduct. Each factor
+    is split into a high half and a low half with ``2**27 + 1``. The rounded
+    product ``high`` and the remainder ``low`` satisfy
+    ``high + low`` equals the exact product ``omega * n`` when the split
+    does not overflow. The returned tone is
+    ``exp(-i high) * exp(-i low)``, so a long segment does not evaluate
+    the exponential at a rounded angle ``omega * n``.
+
+    Parameters
+    ----------
+    length : int
+        Segment length ``L``.
+    omega : float
+        Digital radian frequency.
+
+    Returns
+    -------
+    tone : (length,) ndarray
+        Complex kernel ``exp(-i omega n)``.
+    """
+    n = np.arange(int(length), dtype=np.float64)
+    omega = float(omega)
+    high = omega * n
+    omega_split = _DEKKER_SPLIT * omega
+    omega_hi = omega_split - (omega_split - omega)
+    omega_lo = omega - omega_hi
+    n_split = _DEKKER_SPLIT * n
+    n_hi = n_split - (n_split - n)
+    n_lo = n - n_hi
+    low = ((omega_hi * n_hi - high) + omega_hi * n_lo + omega_lo * n_hi) + (
+        omega_lo * n_lo
+    )
+    return np.exp(-1j * high) * np.exp(-1j * low)
+
 
 def _stats_win_only_auto_np(
     x: np.ndarray,
@@ -882,8 +924,7 @@ def _stats_win_only_auto_np(
     w = np.asarray(w, dtype=np.float64, order="C")
     _check_starts_bounds(x.shape[0], starts, L)
 
-    n = np.arange(L, dtype=np.float64)
-    e = np.exp(-1j * omega * n)
+    e = _direct_dft_tone(L, omega)
 
     p_all = np.empty(K, dtype=np.float64)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
@@ -952,8 +993,7 @@ def _stats_win_only_csd_np(
     _check_starts_bounds(x1.shape[0], starts, L)
     _check_starts_bounds(x2.shape[0], starts, L)
 
-    n = np.arange(L, dtype=np.float64)
-    e = np.exp(-1j * omega * n)
+    e = _direct_dft_tone(L, omega)
 
     p1 = np.empty(K, dtype=np.float64)
     p2 = np.empty(K, dtype=np.float64)
@@ -1029,8 +1069,7 @@ def _stats_detrend0_auto_np(
     w = np.asarray(w, dtype=np.float64, order="C")
     _check_starts_bounds(x.shape[0], starts, L)
 
-    n = np.arange(L, dtype=np.float64)
-    e = np.exp(-1j * omega * n)
+    e = _direct_dft_tone(L, omega)
 
     p_all = np.empty(K, dtype=np.float64)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
@@ -1099,8 +1138,7 @@ def _stats_detrend0_csd_np(
     _check_starts_bounds(x1.shape[0], starts, L)
     _check_starts_bounds(x2.shape[0], starts, L)
 
-    n = np.arange(L, dtype=np.float64)
-    e = np.exp(-1j * omega * n)
+    e = _direct_dft_tone(L, omega)
 
     p1 = np.empty(K, dtype=np.float64)
     p2 = np.empty(K, dtype=np.float64)
@@ -1185,8 +1223,7 @@ def _stats_poly_auto_np(
         raise ValueError("Q.shape mismatch with L")
     _check_starts_bounds(x.shape[0], starts, L)
 
-    n = np.arange(L, dtype=np.float64)
-    e = np.exp(-1j * omega * n)
+    e = _direct_dft_tone(L, omega)
 
     p_all = np.empty(K, dtype=np.float64)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
@@ -1262,8 +1299,7 @@ def _stats_poly_csd_np(
     _check_starts_bounds(x1.shape[0], starts, L)
     _check_starts_bounds(x2.shape[0], starts, L)
 
-    n = np.arange(L, dtype=np.float64)
-    e = np.exp(-1j * omega * n)
+    e = _direct_dft_tone(L, omega)
 
     p1 = np.empty(K, dtype=np.float64)
     p2 = np.empty(K, dtype=np.float64)
@@ -1401,7 +1437,7 @@ def _direct_coefficients_np(
 ) -> np.ndarray:
     """Direct sum ``(rows * w) @ exp(-i omega n)``, one coefficient per row."""
     length = rows.shape[1]
-    tone = np.exp(-1j * omega * np.arange(length, dtype=np.float64))
+    tone = _direct_dft_tone(length, omega)
     return (rows * w) @ tone
 
 

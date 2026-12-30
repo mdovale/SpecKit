@@ -34,6 +34,8 @@
 # export authority as may be required before exporting such information to
 # foreign countries or providing access to foreign persons.
 #
+from fractions import Fraction
+
 import numpy as np
 import pytest
 
@@ -189,3 +191,55 @@ def test_reinsch_matches_direct_sum_on_both_branches(omega):
         assert cosw > 0.0
     else:
         assert cosw <= 0.0
+
+
+def _accurate_direct_tone(length, omega):
+    """Use exact rational products independent of the floating-point split."""
+    frequency = Fraction.from_float(float(omega))
+    tone = np.empty(length, dtype=np.complex128)
+    for index in range(length):
+        exact = frequency * index
+        high = float(exact)
+        low = float(exact - Fraction.from_float(high))
+        tone[index] = np.exp(-1j * high) * np.exp(-1j * low)
+    return tone
+
+
+def test_direct_dft_tone_matches_accurate_twiddles_under_cancellation():
+    """A cancelled bin follows the accurate-twiddle direct sum.
+
+    The series length and frequency match the GRACE Kaiser median bin.
+    Subtracting the accurate-twiddle coefficient leaves a remainder whose
+    DFT is small compared with ``sum(|v|)``. The NumPy tone and the
+    window-only fallback recover that remainder. The rounded product
+    ``omega * n`` misses the cancelled coefficient by more than ``1e-13``.
+    """
+    length = 598
+    omega = 2.0 * np.pi * 1.7341151830711352 / 9.664
+    rng = np.random.default_rng(20261229)
+    samples = rng.normal(size=length)
+    reference_tone = _accurate_direct_tone(length, omega)
+    basis = np.column_stack((reference_tone.real, -reference_tone.imag))
+    harmonic, _, _, _ = np.linalg.lstsq(basis, samples, rcond=None)
+    cancelled = samples - basis @ harmonic
+    scale = float(np.sum(np.abs(cancelled)))
+    eps = float(np.finfo(np.float64).eps)
+
+    production_tone = core._direct_dft_tone(length, omega)
+    assert np.max(np.abs(production_tone - reference_tone)) <= 4.0 * eps
+
+    accurate = np.dot(cancelled, reference_tone)
+    produced = np.dot(cancelled, production_tone)
+    naive_tone = np.exp(-1j * omega * np.arange(length, dtype=np.float64))
+    naive = np.dot(cancelled, naive_tone)
+    assert abs(accurate) < 1.0e-10 * scale
+    assert abs(produced - accurate) <= 8.0 * length * eps * scale
+    assert abs(naive - accurate) > 1.0e-13
+
+    starts = np.array([0], dtype=np.int64)
+    window = np.ones(length, dtype=np.float64)
+    mxx, _, _, _, _ = core._stats_win_only_auto_np(
+        cancelled, starts, length, window, omega
+    )
+    power = float(accurate.real**2 + accurate.imag**2)
+    assert mxx == pytest.approx(power, rel=1e-12, abs=0.0)
