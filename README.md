@@ -1,9 +1,7 @@
 <p align="center">
-  <img src="docs/images/logo.png" alt="SpecKit" width="200"/>
+  <img src="docs/images/hero.svg" alt="SpecKit. Spectral analysis kit for Python. Logarithmic frequency plans. Goertzel kernels. Errors on every bin." width="100%"/>
 </p>
 
-<h1 align="center">SpecKit</h1>
-<p align="center">A Python toolkit for dynamic-resolution spectral analysis</p>
 <p align="center">
   <a href="https://pypi.org/project/speckit/"><img src="https://img.shields.io/pypi/v/speckit" alt="PyPI"></a>
   <a href="https://anaconda.org/conda-forge/speckit"><img src="https://img.shields.io/conda/vn/conda-forge/speckit" alt="conda-forge"></a>
