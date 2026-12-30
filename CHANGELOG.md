@@ -4,7 +4,27 @@ Notable changes to SpecKit. Versions follow semantic versioning. A change to
 the numbers a seeded generator or estimator returns is a behavioral change
 and gets at least a minor version bump.
 
-## Unreleased
+## 1.2.0 — 2026-12-29
+
+### Changed (behavioral)
+
+- `SpectrumAnalyzer` defaults to `scheduler="ltf"`, the 2008 LTF
+  recurrence. Pass `scheduler="vectorized_ltf"` to keep the 1.1.0
+  logarithmic-grid plan. Explicit `vectorized_ltf` is unchanged.
+- The Goertzel kernels use Reinsch recurrence. Seeded `Gxx` and `Gxy`
+  bytes change. The NumPy fallback computes the same statistic and keeps
+  its own byte prefixes.
+- The NumPy direct-sum kernels form `exp(-i omega n)` from Dekker's
+  error-free product of `omega` and `n`. A long segment no longer
+  evaluates the exponential at a rounded angle `omega * n`. Seeded
+  NumPy `Gxx` and `Gxy` bytes change.
+- For `K > 1`, LTF starts are
+  `q[k] = (2k(N-L)+K-1) // (2(K-1))`. Otherwise `q[0] = 0`.
+- `SpectrumResult.gxx_interval(conf=0.95, *, method="plan",
+  target="measured")` defaults to the plan law of the analysis taps.
+  Bounds are on the measured mean. `method="overlap"` keeps the 1.1.0
+  chi-square interval. `target="white"` divides either pair of bounds
+  by the white gain `g`.
 
 ### Fixed
 
@@ -24,7 +44,11 @@ and gets at least a minor version bump.
 - `SpectrumAnalyzer.diagnose_plan()` predicts bandwidth, white-noise
   response, scatter, neighboring correlations and integer-delay gain.
   `design_spectrum()` compares plans against stated limits without reading
-  the sample values. The estimator defaults and plan format are unchanged.
+  the sample values. The plan format is unchanged.
+- `diagnose_plan()` reports `window_half_width`, the first-null
+  half-width of the plan window in bins, and `below_half_width` for rows
+  whose fractional bin is below that width. The scheduler default stays
+  `bmin = 1`.
 - `speckit.experimental` provides a pilot model and a fixed-target window
   comparison. The [design guide](docs/reference/measurement-design.md)
   describes cases in which a pilot can give a worse recommendation.
