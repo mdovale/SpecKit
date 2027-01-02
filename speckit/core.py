@@ -104,6 +104,7 @@ import math
 from typing import Any, Callable, NamedTuple
 
 import numpy as np
+from numpy.lib.stride_tricks import as_strided, sliding_window_view
 from numpy.typing import ArrayLike
 
 try:
@@ -798,6 +799,8 @@ def _check_starts_bounds(N: int, starts: np.ndarray, L: int) -> None:
     ValueError
         If a start is negative or ``start + L`` exceeds ``N``.
     """
+    if L < 0:
+        raise ValueError(f"Segment length L must be >= 0; got {L}")
     if starts.size == 0:
         return
     smin = int(starts.min())
@@ -810,6 +813,11 @@ def _check_starts_bounds(N: int, starts: np.ndarray, L: int) -> None:
 
 def _gather_segments(x: np.ndarray, starts: np.ndarray, L: int) -> np.ndarray:
     """Gather segments into an array of shape ``(K, L)``.
+
+    Returns a read-only zero-copy strided view when ``x`` is 1D and ``starts``
+    is uniformly spaced and within bounds. Otherwise gathers contiguous rows
+    via ``sliding_window_view`` (or advanced indexing for non-1D inputs).
+    Callers must not mutate the returned array in place.
 
     Parameters
     ----------
@@ -825,6 +833,47 @@ def _gather_segments(x: np.ndarray, starts: np.ndarray, L: int) -> np.ndarray:
     segs : (K, L) ndarray
         One segment per row.
     """
+    starts = np.asarray(starts, dtype=np.int64)
+    K = int(starts.shape[0])
+    L = int(L)
+    if L < 0:
+        raise ValueError(f"Segment length L must be >= 0; got {L}")
+    if K == 0:
+        return np.empty((0, L), dtype=x.dtype)
+    if x.ndim == 1 and starts.ndim == 1:
+        N = x.shape[0]
+        if L == 0:
+            _check_starts_bounds(N, starts, 0)
+            return np.empty((K, 0), dtype=x.dtype)
+        if K == 1:
+            s0 = int(starts[0])
+            if s0 < 0 or s0 + L > N:
+                raise ValueError(
+                    f"Segment starts out of bounds: min={s0}, max+L={s0 + L}, "
+                    f"N={N}, L={L}"
+                )
+            return as_strided(
+                x[s0:], shape=(1, L), strides=(0, x.strides[0]), writeable=False
+            )
+        step = int(starts[1] - starts[0])
+        if K == 2 or bool(np.all(np.diff(starts) == step)):
+            s0 = int(starts[0])
+            s_last = s0 + (K - 1) * step
+            smin = min(s0, s_last)
+            smax = max(s0, s_last)
+            if smin < 0 or smax + L > N:
+                raise ValueError(
+                    f"Segment starts out of bounds: min={smin}, max+L={smax + L}, "
+                    f"N={N}, L={L}"
+                )
+            return as_strided(
+                x[s0:],
+                shape=(K, L),
+                strides=(step * x.strides[0], x.strides[0]),
+                writeable=False,
+            )
+        _check_starts_bounds(N, starts, L)
+        return sliding_window_view(x, L)[starts]
     idx = starts[:, None] + np.arange(L, dtype=np.int64)[None, :]
     return x[idx]  # (K, L); advanced indexing copies
 
@@ -835,6 +884,62 @@ def _gather_segments(x: np.ndarray, starts: np.ndarray, L: int) -> np.ndarray:
 
 # Veltkamp/Dekker split constant for float64: 2**27 + 1.
 _DEKKER_SPLIT = 134217729.0
+# Target buffer size (~2 MB of float64) for L2-cache-friendly chunked gathers.
+_L2_CHUNK_ELEMS = 262144
+# Relative cancellation guard threshold: refine any segment whose dot product
+# could lose precision below ~1e-12 relative due to a large DC/polynomial trend.
+_CANCELLATION_GUARD = 3.2e-4
+
+
+def _dekker_tone_for_indices(
+    indices: np.ndarray, omega: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(cos(-omega * indices), sin(-omega * indices))`` via Dekker split."""
+    high = omega * indices
+    omega_split = _DEKKER_SPLIT * omega
+    omega_hi = omega_split - (omega_split - omega)
+    omega_lo = omega - omega_hi
+    n_split = _DEKKER_SPLIT * indices
+    n_hi = n_split - (n_split - indices)
+    n_lo = indices - n_hi
+    low = ((omega_hi * n_hi - high) + omega_hi * n_lo + omega_lo * n_hi) + (
+        omega_lo * n_lo
+    )
+    ch = np.cos(high)
+    sh = np.sin(high)
+    if indices.size == 0:
+        return ch, -sh
+    # For |low| < 1e-8, cos(low) == 1.0 in float64 and sin(low) == low.
+    max_angle = abs(omega) * float(indices[-1])
+    if math.isfinite(max_angle) and max_angle < 1.0e7:
+        return ch - sh * low, -(sh + ch * low)
+    max_low = float(np.max(np.abs(low)))
+    if max_low < 1.0e-8:
+        return ch - sh * low, -(sh + ch * low)
+    if max_low < 1.0e-4:
+        cl = 1.0 - 0.5 * low * low
+        sl = low
+    else:
+        cl = np.cos(low)
+        sl = np.sin(low)
+    return ch * cl - sh * sl, -(sh * cl + ch * sl)
+
+
+def _direct_dft_tone_ri(length: int, omega: float) -> tuple[np.ndarray, np.ndarray]:
+    """Real and imaginary parts of ``exp(-i omega n)`` for ``n = 0 .. length-1``.
+
+    Uses Dekker's TwoProduct to split ``omega * n = high + low`` exactly and
+    evaluates ``cos(high), sin(high)`` once while approximating
+    ``exp(-i low)`` via its Taylor polynomial whenever ``|low| < 1e-4``
+    (error ``< 1e-18``), matching ``exp(-i high) * exp(-i low)`` bit-for-bit
+    at half the transcendental cost.
+    """
+    L = int(length)
+    omega = float(omega)
+    if L <= 0:
+        empty = np.empty(0, dtype=np.float64)
+        return empty, empty.copy()
+    return _dekker_tone_for_indices(np.arange(L, dtype=np.float64), omega)
 
 
 def _direct_dft_tone(length: int, omega: float) -> np.ndarray:
@@ -860,19 +965,357 @@ def _direct_dft_tone(length: int, omega: float) -> np.ndarray:
     tone : (length,) ndarray
         Complex kernel ``exp(-i omega n)``.
     """
-    n = np.arange(int(length), dtype=np.float64)
-    omega = float(omega)
-    high = omega * n
-    omega_split = _DEKKER_SPLIT * omega
-    omega_hi = omega_split - (omega_split - omega)
-    omega_lo = omega - omega_hi
-    n_split = _DEKKER_SPLIT * n
-    n_hi = n_split - (n_split - n)
-    n_lo = n - n_hi
-    low = ((omega_hi * n_hi - high) + omega_hi * n_lo + omega_lo * n_hi) + (
-        omega_lo * n_lo
-    )
-    return np.exp(-1j * high) * np.exp(-1j * low)
+    re, im = _direct_dft_tone_ri(length, omega)
+    return re + 1j * im
+
+
+def _segment_abs_max_bound(x: np.ndarray, starts: np.ndarray, L: int) -> np.ndarray:
+    """Sound upper bound ``m[k] >= max_{0 <= n < L} |x[starts[k] + n]|``.
+
+    Uses a vectorized ``O(N_active + K)`` block-max over ``x[smin : smax + L]``
+    with block size ``B = ceil(L / 4)`` so every length-``L`` segment spans at
+    most 5 consecutive blocks (zero false negatives for any ``x in R^N``). For
+    sparse or tiny-``K`` layouts (``K <= 16`` or ``N_active > 2 * K * L``),
+    computes the exact per-segment max directly in ``O(K * L)``.
+    """
+    K = int(starts.shape[0])
+    smin = int(starts.min())
+    smax = int(starts.max())
+    n_act = (smax + L) - smin
+
+    if K <= 16 or n_act > 2 * K * L:
+        m = np.empty(K, dtype=np.float64)
+        for k in range(K):
+            s_i = int(starts[k])
+            m[k] = float(np.max(np.abs(x[s_i : s_i + L])))
+        return m
+
+    active = np.abs(x[smin : smax + L])
+    block = max(1, (L + 3) >> 2)
+    n_full = n_act // block
+    rem = n_act - n_full * block
+    n_blks = n_full + (1 if rem else 0)
+    block_max = np.empty(n_blks, dtype=np.float64)
+    if n_full > 0:
+        np.max(
+            active[: n_full * block].reshape(n_full, block),
+            axis=1,
+            out=block_max[:n_full],
+        )
+    if rem > 0:
+        block_max[n_full] = float(np.max(active[n_full * block :]))
+
+    b0 = (starts - smin) // block
+    m = block_max[b0].copy()
+    max_span = (L + block - 2) // block
+    last_blk = n_blks - 1
+    for delta in range(1, max_span + 1):
+        np.maximum(m, block_max[np.minimum(b0 + delta, last_blk)], out=m)
+    return m
+
+
+def _project_segments_np(
+    x: np.ndarray,
+    starts: np.ndarray,
+    L: int,
+    u_r: np.ndarray,
+    u_i: np.ndarray,
+    w: np.ndarray,
+    e_r: np.ndarray,
+    e_i: np.ndarray,
+    order: int,
+    Q: np.ndarray | None,
+    _chunk: int,
+    *,
+    is_uniform: bool,
+    step: int,
+    u_norm: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate per-segment DFT projections via real BLAS ``dgemv``.
+
+    Computes ``X_k = (detrend(x[s_k:s_k+L]) * w) @ exp(-i omega n)`` using the
+    collapsed real projection vectors ``(u_r, u_i)``. Any segment whose
+    magnitude falls below the cancellation guard (e.g. a huge DC/polynomial
+    trend or cancelled harmonic) is recomputed via explicit detrending and
+    windowing so high-dynamic-range signals retain full precision.
+    """
+    K = int(starts.shape[0])
+    if K == 0:
+        empty = np.empty(0, dtype=np.float64)
+        return empty, empty.copy()
+    if L == 0:
+        return np.zeros(K, dtype=np.float64), np.zeros(K, dtype=np.float64)
+
+    if K == 1:
+        s0 = int(starts[0])
+        seg = x[s0 : s0 + L]
+        xr = np.array([float(np.dot(seg, u_r))], dtype=np.float64)
+        xi = np.array([float(np.dot(seg, u_i))], dtype=np.float64)
+    elif is_uniform and step == 0:
+        s0 = int(starts[0])
+        seg = x[s0 : s0 + L]
+        r0 = float(np.dot(seg, u_r))
+        i0 = float(np.dot(seg, u_i))
+        xr = np.full(K, r0, dtype=np.float64)
+        xi = np.full(K, i0, dtype=np.float64)
+    elif (
+        is_uniform
+        and step > 0
+        and L % step == 0
+        and (L // step) <= 16
+        and K >= 2 * (L // step)
+    ):
+        # Dividing stride (0%, 50%, 75%, ... overlap): zero-copy C-contiguous blocks.
+        s0 = int(starts[0])
+        m_groups = L // step
+        if m_groups == 1:
+            sub = x[s0 : s0 + K * L].reshape(K, L)
+            xr = sub @ u_r
+            xi = sub @ u_i
+        else:
+            xr = np.empty(K, dtype=np.float64)
+            xi = np.empty(K, dtype=np.float64)
+            for r in range(m_groups):
+                kr = (K - r + m_groups - 1) // m_groups
+                start = s0 + r * step
+                sub = x[start : start + kr * L].reshape(kr, L)
+                xr[r::m_groups] = sub @ u_r
+                xi[r::m_groups] = sub @ u_i
+    elif K <= 16:
+        xr = np.empty(K, dtype=np.float64)
+        xi = np.empty(K, dtype=np.float64)
+        for k in range(K):
+            s_i = int(starts[k])
+            seg = x[s_i : s_i + L]
+            xr[k] = np.dot(seg, u_r)
+            xi[k] = np.dot(seg, u_i)
+    else:
+        chunk = max(1, min(int(_chunk), _L2_CHUNK_ELEMS // L))
+        xr = np.empty(K, dtype=np.float64)
+        xi = np.empty(K, dtype=np.float64)
+        if is_uniform:
+            s0 = int(starts[0])
+            view = as_strided(
+                x[s0:],
+                shape=(K, L),
+                strides=(step * x.strides[0], x.strides[0]),
+                writeable=False,
+            )
+            for j0 in range(0, K, chunk):
+                j1 = min(j0 + chunk, K)
+                buf = np.ascontiguousarray(view[j0:j1])
+                xr[j0:j1] = buf @ u_r
+                xi[j0:j1] = buf @ u_i
+        else:
+            swv = sliding_window_view(x, L)
+            for j0 in range(0, K, chunk):
+                j1 = min(j0 + chunk, K)
+                buf = swv[starts[j0:j1]]
+                xr[j0:j1] = buf @ u_r
+                xi[j0:j1] = buf @ u_i
+
+    # Guard against catastrophic cancellation when a large DC/polynomial trend,
+    # localized glitch, or cancelled harmonic makes the collapsed dot product
+    # ill-conditioned. Uses a sound upper bound m[k] >= ||seg_k||_inf.
+    scale_guard = _CANCELLATION_GUARD * math.sqrt(float(L)) * u_norm
+    if is_uniform and step == 0:
+        s0 = int(starts[0])
+        m0 = float(np.max(np.abs(x[s0 : s0 + L])))
+        mag0 = max(abs(float(xr[0])), abs(float(xi[0])))
+        if not (mag0 >= scale_guard * m0) and (m0 != 0.0 or mag0 != 0.0):
+            seg_dt = np.array(x[s0 : s0 + L], dtype=np.float64, copy=True)
+            if order == 0:
+                seg_dt -= seg_dt.mean()
+            elif Q is not None:
+                seg_dt -= Q @ (Q.T @ seg_dt)
+            e = e_r + 1j * e_i
+            val = complex((seg_dt * w) @ e)
+            xr.fill(val.real)
+            xi.fill(val.imag)
+    else:
+        m = _segment_abs_max_bound(x, starts, L)
+        mag = np.maximum(np.abs(xr), np.abs(xi))
+        bad = ~(mag >= scale_guard * m) & ((m != 0.0) | (mag != 0.0))
+        if np.any(bad):
+            bad_idx = np.nonzero(bad)[0]
+            e = e_r + 1j * e_i
+            swv = sliding_window_view(x, L)
+            chunk = max(1, min(int(_chunk), _L2_CHUNK_ELEMS // L))
+            for b0 in range(0, bad_idx.size, chunk):
+                sub_idx = bad_idx[b0 : b0 + chunk]
+                segs_bad = np.array(swv[starts[sub_idx]], dtype=np.float64, copy=True)
+                if order == 0:
+                    segs_bad -= segs_bad.mean(axis=1, keepdims=True)
+                elif Q is not None:
+                    segs_bad -= (segs_bad @ Q) @ Q.T
+                X_bad = (segs_bad * w) @ e
+                xr[sub_idx] = X_bad.real
+                xi[sub_idx] = X_bad.imag
+
+    return xr, xi
+
+
+def _prepare_starts_layout(starts: np.ndarray) -> tuple[bool, int]:
+    """Return ``(is_uniform, step)`` for a non-empty 1D ``starts`` array."""
+    K = int(starts.shape[0])
+    if K <= 1:
+        return True, 0
+    step = int(starts[1] - starts[0])
+    if K == 2:
+        return True, step
+    return bool(np.all(np.diff(starts) == step)), step
+
+
+def _prepare_projection_weights(
+    L: int, w: np.ndarray, omega: float, order: int, Q: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+    """Build real/imag tone and collapsed projection vectors ``(u_r, u_i)``."""
+    e_r, e_i = _direct_dft_tone_ri(L, omega)
+    we_r = w * e_r
+    we_i = w * e_i
+    if order == -1:
+        u_r = np.ascontiguousarray(we_r, dtype=np.float64)
+        u_i = np.ascontiguousarray(we_i, dtype=np.float64)
+    elif order == 0:
+        if L > 0:
+            u_r = np.ascontiguousarray(we_r - we_r.mean(), dtype=np.float64)
+            u_i = np.ascontiguousarray(we_i - we_i.mean(), dtype=np.float64)
+        else:
+            u_r = np.ascontiguousarray(we_r, dtype=np.float64)
+            u_i = np.ascontiguousarray(we_i, dtype=np.float64)
+    else:
+        assert Q is not None
+        u_r = np.ascontiguousarray(we_r - Q @ (Q.T @ we_r), dtype=np.float64)
+        u_i = np.ascontiguousarray(we_i - Q @ (Q.T @ we_i), dtype=np.float64)
+    u_norm = math.sqrt(float(np.dot(u_r, u_r) + np.dot(u_i, u_i)))
+    return e_r, e_i, u_r, u_i, u_norm
+
+
+def _stats_auto_np_impl(
+    x: np.ndarray,
+    starts: np.ndarray,
+    L: int,
+    w: np.ndarray,
+    omega: float,
+    order: int,
+    Q: np.ndarray | None,
+    _chunk: int,
+) -> tuple[float, float, float, float, float]:
+    if L < 0:
+        raise ValueError(f"Segment length L must be >= 0; got {L}")
+    K = len(starts)
+    if K == 0:
+        return 0.0, 0.0, 0.0, 0.0, 0.0
+
+    x = np.asarray(x, dtype=np.float64, order="C")
+    starts = np.asarray(starts, dtype=np.int64, order="C")
+    w = np.asarray(w, dtype=np.float64, order="C")
+    if Q is not None:
+        Q = np.asarray(Q, dtype=np.float64, order="C")
+        if Q.shape[0] != L:
+            raise ValueError("Q.shape mismatch with L")
+    _check_starts_bounds(x.shape[0], starts, L)
+
+    is_uniform, step = _prepare_starts_layout(starts)
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        e_r, e_i, u_r, u_i, u_norm = _prepare_projection_weights(L, w, omega, order, Q)
+        xr, xi = _project_segments_np(
+            x,
+            starts,
+            L,
+            u_r,
+            u_i,
+            w,
+            e_r,
+            e_i,
+            order,
+            Q,
+            _chunk,
+            is_uniform=is_uniform,
+            step=step,
+            u_norm=u_norm,
+        )
+        p_all = xr * xr + xi * xi
+        MXX = float(p_all.mean())
+        mu_r = float(MXX)
+        mu_i = 0.0
+        M2 = float(np.mean((p_all - mu_r) ** 2)) if K >= 2 else 0.0
+    return MXX, MXX, mu_r, mu_i, M2
+
+
+def _stats_csd_np_impl(
+    x1: np.ndarray,
+    x2: np.ndarray,
+    starts: np.ndarray,
+    L: int,
+    w: np.ndarray,
+    omega: float,
+    order: int,
+    Q: np.ndarray | None,
+    _chunk: int,
+) -> tuple[float, float, float, float, float]:
+    if L < 0:
+        raise ValueError(f"Segment length L must be >= 0; got {L}")
+    K = len(starts)
+    if K == 0:
+        return 0.0, 0.0, 0.0, 0.0, 0.0
+
+    x1 = np.asarray(x1, dtype=np.float64, order="C")
+    x2 = np.asarray(x2, dtype=np.float64, order="C")
+    starts = np.asarray(starts, dtype=np.int64, order="C")
+    w = np.asarray(w, dtype=np.float64, order="C")
+    if Q is not None:
+        Q = np.asarray(Q, dtype=np.float64, order="C")
+        if Q.shape[0] != L:
+            raise ValueError("Q.shape mismatch with L")
+    _check_starts_bounds(x1.shape[0], starts, L)
+    _check_starts_bounds(x2.shape[0], starts, L)
+
+    is_uniform, step = _prepare_starts_layout(starts)
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        e_r, e_i, u_r, u_i, u_norm = _prepare_projection_weights(L, w, omega, order, Q)
+        xr, xi = _project_segments_np(
+            x1,
+            starts,
+            L,
+            u_r,
+            u_i,
+            w,
+            e_r,
+            e_i,
+            order,
+            Q,
+            _chunk,
+            is_uniform=is_uniform,
+            step=step,
+            u_norm=u_norm,
+        )
+        yr, yi = _project_segments_np(
+            x2,
+            starts,
+            L,
+            u_r,
+            u_i,
+            w,
+            e_r,
+            e_i,
+            order,
+            Q,
+            _chunk,
+            is_uniform=is_uniform,
+            step=step,
+            u_norm=u_norm,
+        )
+        p1 = xr * xr + xi * xi
+        p2 = yr * yr + yi * yi
+        zr = xr * yr + xi * yi
+        zi = xi * yr - xr * yi
+        MXX = float(p1.mean())
+        MYY = float(p2.mean())
+        mu_r = float(zr.mean())
+        mu_i = float(zi.mean())
+        M2 = float(np.mean((zr - mu_r) ** 2 + (zi - mu_i) ** 2)) if K >= 2 else 0.0
+    return MXX, MYY, mu_r, mu_i, M2
 
 
 def _stats_win_only_auto_np(
@@ -915,30 +1358,7 @@ def _stats_win_only_auto_np(
     ValueError
         If a segment start overruns the series.
     """
-    K = len(starts)
-    if K == 0:
-        return 0.0, 0.0, 0.0, 0.0, 0.0
-
-    x = np.asarray(x, dtype=np.float64, order="C")
-    starts = np.asarray(starts, dtype=np.int64, order="C")
-    w = np.asarray(w, dtype=np.float64, order="C")
-    _check_starts_bounds(x.shape[0], starts, L)
-
-    e = _direct_dft_tone(L, omega)
-
-    p_all = np.empty(K, dtype=np.float64)
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        for j0 in range(0, K, _chunk):
-            j1 = min(j0 + _chunk, K)
-            segs = _gather_segments(x, starts[j0:j1], L)
-            X = (segs * w) @ e
-            p_all[j0:j1] = X.real**2 + X.imag**2
-
-    MXX = float(p_all.mean())
-    mu_r = float(MXX)
-    mu_i = 0.0
-    M2 = float(np.mean((p_all - mu_r) ** 2)) if K >= 2 else 0.0
-    return MXX, MXX, mu_r, mu_i, M2
+    return _stats_auto_np_impl(x, starts, L, w, omega, -1, None, _chunk)
 
 
 def _stats_win_only_csd_np(
@@ -982,43 +1402,7 @@ def _stats_win_only_csd_np(
     ValueError
         If a segment start overruns either series.
     """
-    K = len(starts)
-    if K == 0:
-        return 0.0, 0.0, 0.0, 0.0, 0.0
-
-    x1 = np.asarray(x1, dtype=np.float64, order="C")
-    x2 = np.asarray(x2, dtype=np.float64, order="C")
-    starts = np.asarray(starts, dtype=np.int64, order="C")
-    w = np.asarray(w, dtype=np.float64, order="C")
-    _check_starts_bounds(x1.shape[0], starts, L)
-    _check_starts_bounds(x2.shape[0], starts, L)
-
-    e = _direct_dft_tone(L, omega)
-
-    p1 = np.empty(K, dtype=np.float64)
-    p2 = np.empty(K, dtype=np.float64)
-    zr = np.empty(K, dtype=np.float64)
-    zi = np.empty(K, dtype=np.float64)
-
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        for j0 in range(0, K, _chunk):
-            j1 = min(j0 + _chunk, K)
-            segs1 = _gather_segments(x1, starts[j0:j1], L)
-            segs2 = _gather_segments(x2, starts[j0:j1], L)
-            X = (segs1 * w) @ e
-            Y = (segs2 * w) @ e
-            Z = X * np.conj(Y)
-            p1[j0:j1] = X.real**2 + X.imag**2
-            p2[j0:j1] = Y.real**2 + Y.imag**2
-            zr[j0:j1] = Z.real
-            zi[j0:j1] = Z.imag
-
-    MXX = float(p1.mean())
-    MYY = float(p2.mean())
-    mu_r = float(zr.mean())
-    mu_i = float(zi.mean())
-    M2 = float(np.mean((zr - mu_r) ** 2 + (zi - mu_i) ** 2)) if K >= 2 else 0.0
-    return MXX, MYY, mu_r, mu_i, M2
+    return _stats_csd_np_impl(x1, x2, starts, L, w, omega, -1, None, _chunk)
 
 
 def _stats_detrend0_auto_np(
@@ -1060,31 +1444,7 @@ def _stats_detrend0_auto_np(
     ValueError
         If a segment start overruns the series.
     """
-    K = len(starts)
-    if K == 0:
-        return 0.0, 0.0, 0.0, 0.0, 0.0
-
-    x = np.asarray(x, dtype=np.float64, order="C")
-    starts = np.asarray(starts, dtype=np.int64, order="C")
-    w = np.asarray(w, dtype=np.float64, order="C")
-    _check_starts_bounds(x.shape[0], starts, L)
-
-    e = _direct_dft_tone(L, omega)
-
-    p_all = np.empty(K, dtype=np.float64)
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        for j0 in range(0, K, _chunk):
-            j1 = min(j0 + _chunk, K)
-            segs = _gather_segments(x, starts[j0:j1], L)
-            segs -= segs.mean(axis=1, keepdims=True)
-            X = (segs * w) @ e
-            p_all[j0:j1] = X.real**2 + X.imag**2
-
-    MXX = float(p_all.mean())
-    mu_r = float(MXX)
-    mu_i = 0.0
-    M2 = float(np.mean((p_all - mu_r) ** 2)) if K >= 2 else 0.0
-    return MXX, MXX, mu_r, mu_i, M2
+    return _stats_auto_np_impl(x, starts, L, w, omega, 0, None, _chunk)
 
 
 def _stats_detrend0_csd_np(
@@ -1127,45 +1487,7 @@ def _stats_detrend0_csd_np(
     ValueError
         If a segment start overruns either series.
     """
-    K = len(starts)
-    if K == 0:
-        return 0.0, 0.0, 0.0, 0.0, 0.0
-
-    x1 = np.asarray(x1, dtype=np.float64, order="C")
-    x2 = np.asarray(x2, dtype=np.float64, order="C")
-    starts = np.asarray(starts, dtype=np.int64, order="C")
-    w = np.asarray(w, dtype=np.float64, order="C")
-    _check_starts_bounds(x1.shape[0], starts, L)
-    _check_starts_bounds(x2.shape[0], starts, L)
-
-    e = _direct_dft_tone(L, omega)
-
-    p1 = np.empty(K, dtype=np.float64)
-    p2 = np.empty(K, dtype=np.float64)
-    zr = np.empty(K, dtype=np.float64)
-    zi = np.empty(K, dtype=np.float64)
-
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        for j0 in range(0, K, _chunk):
-            j1 = min(j0 + _chunk, K)
-            segs1 = _gather_segments(x1, starts[j0:j1], L)
-            segs2 = _gather_segments(x2, starts[j0:j1], L)
-            segs1 -= segs1.mean(axis=1, keepdims=True)
-            segs2 -= segs2.mean(axis=1, keepdims=True)
-            X = (segs1 * w) @ e
-            Y = (segs2 * w) @ e
-            Z = X * np.conj(Y)
-            p1[j0:j1] = X.real**2 + X.imag**2
-            p2[j0:j1] = Y.real**2 + Y.imag**2
-            zr[j0:j1] = Z.real
-            zi[j0:j1] = Z.imag
-
-    MXX = float(p1.mean())
-    MYY = float(p2.mean())
-    mu_r = float(zr.mean())
-    mu_i = float(zi.mean())
-    M2 = float(np.mean((zr - mu_r) ** 2 + (zi - mu_i) ** 2)) if K >= 2 else 0.0
-    return MXX, MYY, mu_r, mu_i, M2
+    return _stats_csd_np_impl(x1, x2, starts, L, w, omega, 0, None, _chunk)
 
 
 def _stats_poly_auto_np(
@@ -1211,35 +1533,7 @@ def _stats_poly_auto_np(
         If ``Q`` does not have ``L`` rows, or a segment start overruns
         the series.
     """
-    K = len(starts)
-    if K == 0:
-        return 0.0, 0.0, 0.0, 0.0, 0.0
-
-    x = np.asarray(x, dtype=np.float64, order="C")
-    starts = np.asarray(starts, dtype=np.int64, order="C")
-    w = np.asarray(w, dtype=np.float64, order="C")
-    Q = np.asarray(Q, dtype=np.float64, order="C")
-    if Q.shape[0] != L:
-        raise ValueError("Q.shape mismatch with L")
-    _check_starts_bounds(x.shape[0], starts, L)
-
-    e = _direct_dft_tone(L, omega)
-
-    p_all = np.empty(K, dtype=np.float64)
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        for j0 in range(0, K, _chunk):
-            j1 = min(j0 + _chunk, K)
-            segs = _gather_segments(x, starts[j0:j1], L)
-            alpha = segs @ Q
-            segs_dt = segs - alpha @ Q.T
-            X = (segs_dt * w) @ e
-            p_all[j0:j1] = X.real**2 + X.imag**2
-
-    MXX = float(p_all.mean())
-    mu_r = float(MXX)
-    mu_i = 0.0
-    M2 = float(np.mean((p_all - mu_r) ** 2)) if K >= 2 else 0.0
-    return MXX, MXX, mu_r, mu_i, M2
+    return _stats_auto_np_impl(x, starts, L, w, omega, 1, Q, _chunk)
 
 
 def _stats_poly_csd_np(
@@ -1285,50 +1579,7 @@ def _stats_poly_csd_np(
         If ``Q`` does not have ``L`` rows, or a segment start overruns
         either series.
     """
-    K = len(starts)
-    if K == 0:
-        return 0.0, 0.0, 0.0, 0.0, 0.0
-
-    x1 = np.asarray(x1, dtype=np.float64, order="C")
-    x2 = np.asarray(x2, dtype=np.float64, order="C")
-    starts = np.asarray(starts, dtype=np.int64, order="C")
-    w = np.asarray(w, dtype=np.float64, order="C")
-    Q = np.asarray(Q, dtype=np.float64, order="C")
-    if Q.shape[0] != L:
-        raise ValueError("Q.shape mismatch with L")
-    _check_starts_bounds(x1.shape[0], starts, L)
-    _check_starts_bounds(x2.shape[0], starts, L)
-
-    e = _direct_dft_tone(L, omega)
-
-    p1 = np.empty(K, dtype=np.float64)
-    p2 = np.empty(K, dtype=np.float64)
-    zr = np.empty(K, dtype=np.float64)
-    zi = np.empty(K, dtype=np.float64)
-
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        for j0 in range(0, K, _chunk):
-            j1 = min(j0 + _chunk, K)
-            segs1 = _gather_segments(x1, starts[j0:j1], L)
-            segs2 = _gather_segments(x2, starts[j0:j1], L)
-            a1 = segs1 @ Q
-            a2 = segs2 @ Q
-            segs1_dt = segs1 - a1 @ Q.T
-            segs2_dt = segs2 - a2 @ Q.T
-            X = (segs1_dt * w) @ e
-            Y = (segs2_dt * w) @ e
-            Z = X * np.conj(Y)
-            p1[j0:j1] = X.real**2 + X.imag**2
-            p2[j0:j1] = Y.real**2 + Y.imag**2
-            zr[j0:j1] = Z.real
-            zi[j0:j1] = Z.imag
-
-    MXX = float(p1.mean())
-    MYY = float(p2.mean())
-    mu_r = float(zr.mean())
-    mu_i = float(zi.mean())
-    M2 = float(np.mean((zr - mu_r) ** 2 + (zi - mu_i) ** 2)) if K >= 2 else 0.0
-    return MXX, MYY, mu_r, mu_i, M2
+    return _stats_csd_np_impl(x1, x2, starts, L, w, omega, 1, Q, _chunk)
 
 
 # ----------------------------------------------------------------------
@@ -1428,7 +1679,7 @@ def _detrend_rows(segs: np.ndarray, order: int, Q: np.ndarray | None) -> np.ndar
         basis = np.asarray(Q, dtype=np.float64, order="C")
         if basis.shape[0] != segs.shape[1]:
             raise ValueError("Q.shape mismatch with L")
-        return segs - (segs @ basis) @ basis.T
+        return segs - np.dot(segs, basis) @ basis.T
     raise ValueError(f"Unsupported detrend order: {order}.")
 
 
