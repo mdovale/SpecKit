@@ -34,11 +34,14 @@
 # export authority as may be required before exporting such information to
 # foreign countries or providing access to foreign persons.
 #
+import warnings
+
 import numpy as np
 import pytest
 from scipy.signal import welch
 from scipy.stats import linregress
-from speckit import noise
+
+from speckit import core, noise
 
 
 @pytest.fixture
@@ -298,3 +301,127 @@ def test_mixed_reads_match_one_block(name, make):
     np.testing.assert_array_equal(
         np.array([scalar.get_sample() for _ in range(4100)]), ref[:4100]
     )
+
+
+def test_lfilter_cascade_scipy_parity_and_edge_cases(monkeypatch):
+    """SciPy cascade fallback matches the Numba/Python loop and handles edge cases."""
+    gen = noise.alpha_noise(
+        f_sample=1000.0, f_min=0.1, f_max=400.0, alpha=1.3, init_filter=False, seed=42
+    )
+    a_c = gen._a_coeffs
+    b_c = gen._b_coeffs
+    M = a_c.shape[0]
+    rng = np.random.default_rng(99)
+    samples = rng.standard_normal(4096)
+    init_zi = rng.standard_normal((M, 1))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+
+        # Parity against the reference loop (Numba when available, Python otherwise)
+        zi_ref = init_zi.copy()
+        y_ref, zf_ref = noise._lfilter_cascade_nb(samples, a_c, b_c, zi_ref)
+
+        samples_orig = samples.copy()
+        zi_sp = init_zi.copy()
+        monkeypatch.setattr(core, "_NUMBA_ENABLED", False)
+        y_sp, zf_sp = noise._numba_lfilter_cascade(samples, a_c, b_c, zi_sp)
+
+        # Input untouched, zi_states mutated in place and returned, float64 preserved
+        np.testing.assert_array_equal(samples, samples_orig)
+        assert zf_sp is zi_sp
+        assert y_sp.dtype == np.float64
+        y_scale = float(np.max(np.abs(y_ref)))
+        zi_scale = float(np.max(np.abs(zf_ref)))
+        np.testing.assert_allclose(y_sp, y_ref, rtol=1e-12, atol=1e-12 * y_scale)
+        np.testing.assert_allclose(zf_sp, zf_ref, rtol=1e-12, atol=1e-12 * zi_scale)
+
+        # Chunked stateful streaming matches single-call bit-for-bit
+        zi_chunk = init_zi.copy()
+        parts = []
+        pos = 0
+        for sz in (1, 2, 17, 1000, 3076):
+            yp, zi_chunk = noise._lfilter_cascade_scipy(
+                samples[pos : pos + sz], a_c, b_c, zi_chunk
+            )
+            parts.append(yp)
+            pos += sz
+        np.testing.assert_array_equal(np.concatenate(parts), y_sp)
+        np.testing.assert_array_equal(zi_chunk, zf_sp)
+
+        # Edge cases: M=0, N=0, N=1
+        y_m0, zi_m0 = noise._lfilter_cascade_scipy(
+            samples[:10],
+            np.empty((0, 2), dtype=np.float64),
+            np.empty((0, 2), dtype=np.float64),
+            np.empty((0, 1), dtype=np.float64),
+        )
+        np.testing.assert_array_equal(y_m0, samples[:10])
+        assert y_m0 is not samples[:10]
+        assert zi_m0.shape == (0, 1)
+
+        zi_n0 = init_zi.copy()
+        y_n0, zf_n0 = noise._lfilter_cascade_scipy(
+            np.empty(0, dtype=np.float64), a_c, b_c, zi_n0
+        )
+        assert y_n0.shape == (0,) and y_n0.dtype == np.float64
+        np.testing.assert_array_equal(zf_n0, init_zi)
+
+        zi_n1_ref = init_zi.copy()
+        zi_n1_sp = init_zi.copy()
+        y_n1_ref, _ = noise._lfilter_cascade_nb(samples[:1], a_c, b_c, zi_n1_ref)
+        y_n1_sp, _ = noise._lfilter_cascade_scipy(samples[:1], a_c, b_c, zi_n1_sp)
+        np.testing.assert_allclose(y_n1_sp, y_n1_ref, rtol=1e-13, atol=1e-15)
+        np.testing.assert_allclose(zi_n1_sp, zi_n1_ref, rtol=1e-13, atol=1e-15)
+
+        # Non-contiguous samples and zi_states
+        strided_samples = rng.standard_normal(200)[::2]
+        zi_big_ref = np.zeros((2 * M, 2), dtype=np.float64)
+        zi_big_ref[::2, 0] = init_zi[:, 0]
+        zi_big_sp = zi_big_ref.copy()
+        y_nc_ref, _ = noise._lfilter_cascade_nb(
+            strided_samples, a_c, b_c, zi_big_ref[::2, :1]
+        )
+        y_nc_sp, _ = noise._lfilter_cascade_scipy(
+            strided_samples, a_c, b_c, zi_big_sp[::2, :1]
+        )
+        np.testing.assert_allclose(y_nc_sp, y_nc_ref, rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(
+            zi_big_sp[::2, :1], zi_big_ref[::2, :1], rtol=1e-12, atol=1e-14
+        )
+
+        # Float32 dtype preservation when all inputs are float32
+        y_f32, zi_f32 = noise._lfilter_cascade_scipy(
+            samples[:64].astype(np.float32),
+            a_c.astype(np.float32),
+            b_c.astype(np.float32),
+            np.zeros((M, 1), dtype=np.float32),
+        )
+        assert y_f32.dtype == np.float32
+        assert zi_f32.dtype == np.float32
+
+    # Non-finite (+/-Inf) input and unstable-pole overflow match _lfilter_cascade_nb
+    a_inf = np.array([[1.0, 1.0]], dtype=np.float64)
+    b_inf = np.array([[1.0, -1.0]], dtype=np.float64)
+    for sign in (1.0, -1.0):
+        x_inf = np.array([sign * np.inf, 1.0, 1.0], dtype=np.float64)
+        zi_nb = np.zeros((1, 1), dtype=np.float64)
+        zi_sp = np.zeros((1, 1), dtype=np.float64)
+        y_nb, zf_nb = noise._lfilter_cascade_nb(x_inf, a_inf, b_inf, zi_nb)
+        y_sp, zf_sp = noise._lfilter_cascade_scipy(x_inf, a_inf, b_inf, zi_sp)
+        np.testing.assert_array_equal(y_sp, y_nb)
+        np.testing.assert_array_equal(zf_sp, zf_nb)
+
+    # Unstable-pole finite overflow: Inf must stay Inf, not turn into NaN
+    a_ovf = np.array([[1.0, 0.0]], dtype=np.float64)
+    b_ovf = np.array([[1.0, -2.0]], dtype=np.float64)
+    x_ovf = np.ones(1100, dtype=np.float64)
+    zi_ovf_nb = np.zeros((1, 1), dtype=np.float64)
+    zi_ovf_sp = np.zeros((1, 1), dtype=np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):
+        y_ovf_nb, zf_ovf_nb = noise._lfilter_cascade_nb(x_ovf, a_ovf, b_ovf, zi_ovf_nb)
+        y_ovf_sp, zf_ovf_sp = noise._lfilter_cascade_scipy(
+            x_ovf, a_ovf, b_ovf, zi_ovf_sp
+        )
+    np.testing.assert_array_equal(y_ovf_sp, y_ovf_nb)
+    np.testing.assert_array_equal(zf_ovf_sp, zf_ovf_nb)

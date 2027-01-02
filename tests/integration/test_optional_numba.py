@@ -92,7 +92,7 @@ def test_optional_numba(tmp_path, error):
     expected = _estimate()
     with np.load(path) as data:
         assert data["digest"] == expected["digest"]
-        np.testing.assert_array_equal(data["pink"], expected["pink"])
+        assert_allclose(data["pink"], expected["pink"], rtol=1e-12, atol=1e-12)
         assert_allclose(data["nu"], expected["nu"], rtol=1e-14, atol=0)
         for key in ("Gxx", "Gxx_dev", "one_Gxx", "one_Gxx_dev"):
             assert_allclose(data[key], expected[key], rtol=5e-3, atol=5e-12)

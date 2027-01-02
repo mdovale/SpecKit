@@ -43,8 +43,9 @@ IIR filters to shape white noise, as described by Plaszczynski.
 
 This implementation is highly optimized for performance and stability:
 1.  **Numba-JIT Acceleration**: The core filter cascade loop in `alpha_noise`
-    is Just-In-Time (JIT) compiled by Numba when that package loads. The same
-    function body runs in Python when Numba is missing or cannot load.
+    is Just-In-Time (JIT) compiled by Numba when that package loads. When
+    Numba is missing or cannot load, the cascade delegates to SciPy's
+    C-compiled ``sosfilt`` implementation.
 2.  **Buffered Sampling**: A `get_sample()` method with an internal buffer
     amortizes the cost of generation, allowing for efficient single-sample
     retrieval in state-space models like Kalman filters. `get_series`
@@ -55,8 +56,8 @@ This implementation is highly optimized for performance and stability:
 4.  **Modular Class Structure**: A base class shares common logic, improving
     maintainability and reducing code duplication.
 
-Numba is optional (`pip install 'speckit[accel]'`). The cascade is the same
-loop with or without it.
+Numba is optional (`pip install 'speckit[accel]'`). Without it, the cascade
+runs in SciPy's C-compiled ``sosfilt``.
 
 PSD conventions
 ---------------
@@ -94,6 +95,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy import signal
 from scipy.signal import butter, lfilter
 
+from speckit import core as _core
 from speckit.core import _njit
 
 _INDEX_LIMIT = np.iinfo(np.intp).max
@@ -200,18 +202,103 @@ def _read_from_buffer(
 
 
 @_njit(cache=True)
+def _lfilter_cascade_nb(
+    samples: np.ndarray,
+    a_coeffs: np.ndarray,
+    b_coeffs: np.ndarray,
+    zi_states: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Numba-compiled Direct Form II Transposed first-order IIR cascade."""
+    filtered_samples = samples.copy()
+
+    for i in range(a_coeffs.shape[0]):  # Iterate through each filter
+        a0, a1 = a_coeffs[i]
+        _b0, b1 = b_coeffs[i]  # b0 is always 1.0
+
+        z = zi_states[i, 0]  # Initial state for this filter
+
+        for j in range(filtered_samples.shape[0]):  # Apply filter to samples
+            x = filtered_samples[j]
+            # Direct Form II Transposed structure, matching lfilter_zi
+            y = a0 * x + z
+            z = a1 * x - b1 * y
+            filtered_samples[j] = y
+
+        zi_states[i, 0] = z  # Store final state
+
+    return filtered_samples, zi_states
+
+
+def _lfilter_cascade_scipy(
+    samples: np.ndarray,
+    a_coeffs: np.ndarray,
+    b_coeffs: np.ndarray,
+    zi_states: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """SciPy C-compiled fallback for a cascade of first-order IIR filters.
+
+    Matches the Direct Form II Transposed recurrence of
+    ``_lfilter_cascade_nb`` (``y = a0 * x + z``, ``z = a1 * x - b1 * y``)
+    by packing the ``M`` first-order sections into second-order sections with
+    zero second-order terms and running a single C pass via
+    ``scipy.signal.sosfilt``.
+    """
+    n_sections = int(a_coeffs.shape[0])
+    if n_sections == 0 or samples.shape[0] == 0:
+        return samples.copy(), zi_states
+
+    work_dtype = np.result_type(
+        samples.dtype, a_coeffs.dtype, b_coeffs.dtype, zi_states.dtype, np.float32
+    )
+    if not np.issubdtype(work_dtype, np.floating):
+        work_dtype = np.float64
+
+    sos = np.zeros((n_sections, 6), dtype=work_dtype)
+    sos[:, 0] = a_coeffs[:, 0]
+    sos[:, 1] = a_coeffs[:, 1]
+    sos[:, 3] = 1.0
+    sos[:, 4] = b_coeffs[:, 1]
+
+    zi_sos = np.zeros((n_sections, 2), dtype=work_dtype)
+    zi_sos[:, 0] = zi_states[:n_sections, 0]
+
+    filtered_samples, zf_sos = signal.sosfilt(
+        sos, np.asarray(samples, dtype=work_dtype), zi=zi_sos
+    )
+    if not (np.isfinite(filtered_samples).all() and np.isfinite(zf_sos[:, 0]).all()):
+        # Second-order terms (0.0 * +/-Inf -> NaN) can turn Inf/overflow into NaN;
+        # recompute from original zi_states using 1st-order lfilter sections.
+        filtered_samples = np.array(samples, dtype=work_dtype, copy=True)
+        a_num = np.empty(2, dtype=work_dtype)
+        b_den = np.empty(2, dtype=work_dtype)
+        b_den[0] = 1.0
+        zi_1 = np.empty(1, dtype=work_dtype)
+        for i in range(n_sections):
+            a_num[0] = a_coeffs[i, 0]
+            a_num[1] = a_coeffs[i, 1]
+            b_den[1] = b_coeffs[i, 1]
+            zi_1[0] = zi_states[i, 0]
+            filtered_samples, zf_1 = signal.lfilter(
+                a_num, b_den, filtered_samples, zi=zi_1
+            )
+            zi_states[i, 0] = zf_1[0]
+        return filtered_samples, zi_states
+
+    zi_states[:n_sections, 0] = zf_sos[:, 0]
+    return filtered_samples, zi_states
+
+
 def _numba_lfilter_cascade(
     samples: np.ndarray,
     a_coeffs: np.ndarray,
     b_coeffs: np.ndarray,
     zi_states: np.ndarray,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Applies a cascade of IIR filters, compiled by Numba when it is loaded.
+) -> tuple[np.ndarray, np.ndarray]:
+    """Applies a cascade of first-order IIR filters.
 
-    This is a fast, numerically stable replacement for a Python loop over
-    SciPy's `lfilter`. It processes the entire sample array through one filter
-    at a time to maintain the same operational order as the original algorithm.
-    The same loop runs when Numba is unavailable.
+    Uses the Numba-JIT compiled loop when ``speckit.core._NUMBA_ENABLED`` is
+    true, and SciPy's C-compiled ``sosfilt`` otherwise. Both paths update
+    ``zi_states`` in place and leave ``samples`` unmodified.
 
     Parameters
     ----------
@@ -232,24 +319,9 @@ def _numba_lfilter_cascade(
         - filtered_samples: The output signal after applying the full cascade.
         - zi_states: The final filter states after processing all samples.
     """
-    filtered_samples = samples.copy()
-
-    for i in range(a_coeffs.shape[0]):  # Iterate through each filter
-        a0, a1 = a_coeffs[i]
-        b0, b1 = b_coeffs[i]  # b0 is always 1.0
-
-        z = zi_states[i, 0]  # Initial state for this filter
-
-        for j in range(filtered_samples.shape[0]):  # Apply filter to samples
-            x = filtered_samples[j]
-            # Direct Form II Transposed structure, matching lfilter_zi
-            y = a0 * x + z
-            z = a1 * x - b1 * y
-            filtered_samples[j] = y
-
-        zi_states[i, 0] = z  # Store final state
-
-    return filtered_samples, zi_states
+    if _core._NUMBA_ENABLED:
+        return _lfilter_cascade_nb(samples, a_coeffs, b_coeffs, zi_states)
+    return _lfilter_cascade_scipy(samples, a_coeffs, b_coeffs, zi_states)
 
 
 class white_noise:
